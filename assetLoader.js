@@ -4,10 +4,17 @@
 import * as THREE from 'three';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 
 const textureLoader = new THREE.TextureLoader();
 const rgbeLoader = new RGBELoader();
+const dracoLoader = new DRACOLoader();
+dracoLoader.setDecoderPath('/draco/');
 const gltfLoader = new GLTFLoader();
+gltfLoader.setDRACOLoader(dracoLoader);
+
+const carModelCache = new Map();
+const carModelCallbacks = new Map();
 
 const loadedModels = new Map();
 let asphaltMaterial = null;
@@ -17,11 +24,14 @@ let brickMaterial = null;
 const plasterMaterialsByColor = new Map();
 let proceduralSkylineTex = null;
 
+let maxAniso = 8;
+
 function loadPBRTexture(url, repeatX = 1, repeatY = 1, isSRGB = false) {
   const tex = textureLoader.load(url);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = maxAniso;
   if (isSRGB) tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -32,6 +42,9 @@ function loadPBRTexture(url, repeatX = 1, repeatY = 1, isSRGB = false) {
  * @param {THREE.WebGLRenderer} renderer
  */
 export function setupEnvironmentSky(scene, renderer) {
+  if (renderer && renderer.capabilities) {
+    maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 8);
+  }
   const hdriPath = '/assets/hdri/city_sky.hdr';
 
   rgbeLoader.load(
@@ -80,27 +93,29 @@ export function setupEnvironmentSky(scene, renderer) {
     }
   );
 
-  // Set warm golden city street dust fog
-  scene.fog = new THREE.FogExp2(0xd2c6b4, 0.005);
+  // Realistic crisp atmospheric perspective haze (no flat muddy beige washout)
+  scene.fog = new THREE.FogExp2(0x9fb0c2, 0.0036);
 }
 
 /**
- * Returns PBR Asphalt material using 1K downloaded CC0 textures (Asphalt012).
+ * Returns PBR Asphalt material using 1K downloaded CC0 textures (Asphalt012) tuned for dashcam realism.
  */
 export function getAsphaltMaterial() {
   if (asphaltMaterial) return asphaltMaterial;
 
-  const colorMap = loadPBRTexture('/assets/textures/asphalt_color.jpg', 2, 6, true);
-  const normalMap = loadPBRTexture('/assets/textures/asphalt_normal.jpg', 2, 6, false);
-  const roughMap = loadPBRTexture('/assets/textures/asphalt_roughness.jpg', 2, 6, false);
+  const colorMap = loadPBRTexture('/assets/textures/asphalt_color.jpg', 3, 12, true);
+  const normalMap = loadPBRTexture('/assets/textures/asphalt_normal.jpg', 3, 12, false);
+  const roughMap = loadPBRTexture('/assets/textures/asphalt_roughness.jpg', 3, 12, false);
 
   asphaltMaterial = new THREE.MeshStandardMaterial({
+    color: 0x626770, // Rich dark realistic tarmac
     map: colorMap,
     normalMap: normalMap,
-    normalScale: new THREE.Vector2(0.8, 0.8),
+    normalScale: new THREE.Vector2(1.35, 1.35),
     roughnessMap: roughMap,
-    roughness: 0.65,
-    metalness: 0.12,
+    roughness: 0.56,
+    metalness: 0.16,
+    envMapIntensity: 1.15,
   });
 
   return asphaltMaterial;
@@ -112,16 +127,17 @@ export function getAsphaltMaterial() {
 export function getPavingMaterial() {
   if (pavingMaterial) return pavingMaterial;
 
-  const colorMap = loadPBRTexture('/assets/textures/paving_color.jpg', 2, 8, true);
-  const normalMap = loadPBRTexture('/assets/textures/paving_normal.jpg', 2, 8, false);
-  const roughMap = loadPBRTexture('/assets/textures/paving_roughness.jpg', 2, 8, false);
+  const colorMap = loadPBRTexture('/assets/textures/paving_color.jpg', 2, 10, true);
+  const normalMap = loadPBRTexture('/assets/textures/paving_normal.jpg', 2, 10, false);
+  const roughMap = loadPBRTexture('/assets/textures/paving_roughness.jpg', 2, 10, false);
 
   pavingMaterial = new THREE.MeshStandardMaterial({
+    color: 0x8f887d, // Weathered realistic paver slabs
     map: colorMap,
     normalMap: normalMap,
-    normalScale: new THREE.Vector2(0.7, 0.7),
+    normalScale: new THREE.Vector2(1.0, 1.0),
     roughnessMap: roughMap,
-    roughness: 0.75,
+    roughness: 0.78,
     metalness: 0.05,
   });
 
@@ -139,12 +155,13 @@ export function getConcreteMaterial() {
   const roughMap = loadPBRTexture('/assets/textures/concrete_roughness.jpg', 1, 3, false);
 
   concreteMaterial = new THREE.MeshStandardMaterial({
+    color: 0x807e78,
     map: colorMap,
     normalMap: normalMap,
-    normalScale: new THREE.Vector2(0.6, 0.6),
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: roughMap,
-    roughness: 0.82,
-    metalness: 0.05,
+    roughness: 0.86,
+    metalness: 0.04,
   });
 
   return concreteMaterial;
@@ -163,14 +180,16 @@ export function getPlasterMaterial(hexColor = 0xd8cbbe) {
   const normalMap = loadPBRTexture('/assets/textures/plaster_normal.jpg', 2, 2, false);
   const roughMap = loadPBRTexture('/assets/textures/plaster_roughness.jpg', 2, 2, false);
 
+  // Subtle darkening so buildings look grounded & cinematic instead of bright cartoon boxes
+  const groundedColor = new THREE.Color(hexColor).multiplyScalar(0.76);
   const mat = new THREE.MeshStandardMaterial({
-    color: hexColor,
+    color: groundedColor,
     map: colorMap,
     normalMap: normalMap,
-    normalScale: new THREE.Vector2(0.65, 0.65),
+    normalScale: new THREE.Vector2(0.95, 0.95),
     roughnessMap: roughMap,
-    roughness: 0.85,
-    metalness: 0.05,
+    roughness: 0.88,
+    metalness: 0.04,
   });
 
   plasterMaterialsByColor.set(hexColor, mat);
@@ -197,6 +216,107 @@ export function getBricksMaterial() {
   });
 
   return brickMaterial;
+}
+
+/**
+ * Loads a real detailed .glb vehicle model (ferrari.glb or car_concept.glb),
+ * caches the normalized template, and delivers cloned instances with custom paint color.
+ */
+export function loadRealCarModel(variant = 'ferrari', paintHex = null, onReady = null) {
+  const modelUrl = variant === 'concept'
+    ? '/assets/models/car_concept.glb'
+    : '/assets/models/ferrari.glb';
+
+  const makeClone = (template) => {
+    const clone = template.clone(true);
+    if (paintHex !== null) {
+      const targetColor = new THREE.Color(paintHex);
+      clone.traverse((child) => {
+        if (!child.isMesh || !child.material) return;
+        const name = (child.name || '').toLowerCase();
+        const matName = (child.material.name || '').toLowerCase();
+        // Tint main painted body shell while preserving glass, tires, trim, lights & rims
+        const isBody = name.includes('body') || matName.includes('body') || matName.includes('paint') || matName.includes('ext_body');
+        const isGlassOrTire = name.includes('glass') || name.includes('wheel') || name.includes('tire') || matName.includes('glass') || matName.includes('rubber') || matName.includes('tire') || matName.includes('chrome') || matName.includes('leather') || matName.includes('light');
+        if (isBody && !isGlassOrTire) {
+          const mat = child.material.clone();
+          mat.color.copy(targetColor);
+          if (mat.roughness !== undefined) mat.roughness = 0.18;
+          if (mat.metalness !== undefined) mat.metalness = 0.72;
+          child.material = mat;
+        }
+      });
+    }
+    return clone;
+  };
+
+  const cached = carModelCache.get(modelUrl);
+  if (cached) {
+    if (onReady) onReady(makeClone(cached));
+    return;
+  }
+
+  if (carModelCallbacks.has(modelUrl)) {
+    if (onReady) carModelCallbacks.get(modelUrl).push({ paintHex, onReady });
+    return;
+  }
+
+  carModelCallbacks.set(modelUrl, onReady ? [{ paintHex, onReady }] : []);
+
+  gltfLoader.load(
+    modelUrl,
+    (gltf) => {
+      const root = gltf.scene;
+      // Measure & normalize car to ~4.1m length, centered X/Z, wheels resting exactly on y = 0
+      const box = new THREE.Box3().setFromObject(root);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      const maxHorizontal = Math.max(size.x, size.z, 0.001);
+      const targetLen = variant === 'concept' ? 4.35 : 4.25;
+      const scale = targetLen / maxHorizontal;
+      root.scale.setScalar(scale);
+
+      // Rotate if model's long axis is X instead of Z
+      if (size.x > size.z) {
+        root.rotation.y = Math.PI / 2;
+      } else if (variant === 'ferrari') {
+        // Three.js ferrari.glb nose points toward -Z; rotate to face +Z
+        root.rotation.y = Math.PI;
+      }
+
+      const scaledBox = new THREE.Box3().setFromObject(root);
+      const scaledCenter = new THREE.Vector3();
+      scaledBox.getCenter(scaledCenter);
+      root.position.set(-scaledCenter.x, -scaledBox.min.y, -scaledCenter.z);
+
+      root.traverse((child) => {
+        if (child.isMesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+        }
+      });
+
+      const wrapper = new THREE.Group();
+      wrapper.add(root);
+      carModelCache.set(modelUrl, wrapper);
+
+      console.log(`[GazeDrive Assets] Loaded real GLB car model: ${modelUrl} (${size.x.toFixed(1)}×${size.y.toFixed(1)}×${size.z.toFixed(1)} → ${targetLen}m)`);
+
+      const waiters = carModelCallbacks.get(modelUrl) || [];
+      carModelCallbacks.delete(modelUrl);
+      waiters.forEach((w) => {
+        if (w.onReady) w.onReady(makeClone(wrapper));
+      });
+    },
+    undefined,
+    (err) => {
+      console.warn(`[GazeDrive Assets] Could not load GLB ${modelUrl}:`, err);
+      carModelCallbacks.delete(modelUrl);
+    }
+  );
 }
 
 /**

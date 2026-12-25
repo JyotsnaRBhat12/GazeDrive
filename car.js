@@ -2,6 +2,10 @@
 
 import * as THREE from 'three';
 import { CONFIG } from './config.js';
+import { loadRealCarModel } from './assetLoader.js';
+
+let realPlayerCarMesh = null;
+let proceduralBodyParts = [];
 
 let carGroup;
 let chassisGroup;
@@ -15,14 +19,14 @@ let wheels = [];
 let brakeLightLeftMat, brakeLightRightMat, brakeLightCenterMat;
 let brakePointLight;
 
-// State variables (Player starts in left lane for Left-Hand Traffic)
+// State variables (Player starts in LEFT lane for Indian Left-Hand Traffic; looking down +Z, +X is screen left)
 let speed = 0; // Current speed in m/s
 let distanceTraveled = 0; // Total distance in meters
-let position = new THREE.Vector3(-2.2, 0, 0);
+let position = new THREE.Vector3(2.2, 0, 0);
 let targetCruiseSpeed = null; // Optional cruise target speed in m/s
 
 // Driving Test System State: Seatbelt & Transmission
-let isSeatbeltFastened = false; // Candidate starts unbuckled to test pre-drive check!
+let isSeatbeltFastened = true; // Starts fastened for smooth driving; toggle anytime with [B] or HUD button
 let currentGear = '1'; // 'R', 'N', '1', '2', '3', '4', '5'
 let engineRpm = 900; // Idle engine RPM
 let isEngineStalled = false;
@@ -513,21 +517,39 @@ export function init(scene) {
 
   wheels.push(flWheel, frWheel, rlWheel, rrWheel);
 
+  // Load real detailed Ferrari 458 .glb model for Chase / exterior view
+  proceduralBodyParts = [...chassisGroup.children];
+  loadRealCarModel('ferrari', 0x1e40af, (realCar) => {
+    realPlayerCarMesh = realCar;
+    realPlayerCarMesh.position.set(0, 0, 0);
+    chassisGroup.add(realPlayerCarMesh);
+    // Apply visibility for current camera mode
+    const isCurrentlyChase = Boolean(cabinMesh && cabinMesh.visible);
+    realPlayerCarMesh.visible = isCurrentlyChase;
+    if (isCurrentlyChase) {
+      proceduralBodyParts.forEach((p) => { p.visible = false; });
+    }
+  });
+
   scene.add(carGroup);
   reset();
 }
 
 /**
  * Adjusts cabin mesh visibility based on active camera mode.
- * Hides roof and rear pillars in DRIVER view so the camera has a crystal-clear, unobstructed road view.
+ * Shows real .glb Ferrari body in CHASE view, clean windshield view in DRIVER view.
  */
 export function setCameraMode(mode) {
   const isDriver = mode === 'DRIVER';
-  if (cabinMesh) cabinMesh.visible = !isDriver;
-  if (roofMesh) roofMesh.visible = !isDriver;
-  if (rearGlassMesh) rearGlassMesh.visible = !isDriver;
-  if (frontWindshieldMesh) frontWindshieldMesh.visible = !isDriver;
-  if (driverFigureGroup) driverFigureGroup.visible = !isDriver;
+  if (realPlayerCarMesh) {
+    realPlayerCarMesh.visible = !isDriver;
+    proceduralBodyParts.forEach((p) => { p.visible = isDriver; });
+  }
+  if (cabinMesh) cabinMesh.visible = !realPlayerCarMesh && !isDriver;
+  if (roofMesh) roofMesh.visible = !realPlayerCarMesh && !isDriver;
+  if (rearGlassMesh) rearGlassMesh.visible = !realPlayerCarMesh && !isDriver;
+  if (frontWindshieldMesh) frontWindshieldMesh.visible = !realPlayerCarMesh && !isDriver;
+  if (driverFigureGroup) driverFigureGroup.visible = !realPlayerCarMesh && !isDriver;
 }
 
 
@@ -740,14 +762,14 @@ export function reset() {
   speed = 0;
   distanceTraveled = 0;
   targetCruiseSpeed = null;
-  position.set(-2.2, 0, 0);
+  position.set(2.2, 0, 0);
   currentGear = '1';
-  isSeatbeltFastened = false;
+  isSeatbeltFastened = true;
   isEngineStalled = false;
   engineRpm = 900;
   gearOverrevTimer = 0;
   if (seatbeltMesh3D) {
-    seatbeltMesh3D.visible = false;
+    seatbeltMesh3D.visible = true;
   }
   if (carGroup) {
     carGroup.position.copy(position);

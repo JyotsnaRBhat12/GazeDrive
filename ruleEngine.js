@@ -249,17 +249,17 @@ export function update(dt, carPos, speedKmh, input, zoneLimit = 50, zoneName = '
     }
   }
 
-  // 2. EVALUATE WRONG-SIDE DRIVING (Left-Hand Traffic standard)
-  // Normal driving lane is LEFT (x < 0). Center divider is at x = 0.
-  // Driving into right lane (x > 0.45) is driving on the wrong side.
-  if (carPos.x > 0.45 && speedKmh > 6.0) {
+  // 2. EVALUATE WRONG-SIDE DRIVING (Indian Left-Hand Traffic standard)
+  // Looking down +Z: Screen LEFT lane is +X (center +2.2), Screen RIGHT (oncoming) lane is -X (center -2.2).
+  // Center divider is at x = 0. Driving into right/oncoming lane (x < -0.45) is wrong-side driving.
+  if (carPos.x < -0.45 && speedKmh > 6.0) {
     wrongSideTimer += dt;
-    if (wrongSideTimer > 1.2 && now - lastWrongSideViolationTime > WRONG_SIDE_DEBOUNCE_MS) {
+    if (wrongSideTimer > 1.8 && now - lastWrongSideViolationTime > 6000) {
       lastWrongSideViolationTime = now;
       recordViolation('WRONG_SIDE_DRIVING', {
         speedKmh,
         position: { x: carPos.x, y: carPos.y, z: carPos.z },
-        description: `Driving on wrong side of the road (right lane in LHT zone) at ${Math.round(speedKmh)} km/h.`,
+        description: `Driving on wrong side of the road (right/oncoming lane in LHT zone) at ${Math.round(speedKmh)} km/h.`,
       });
     }
   } else {
@@ -270,12 +270,12 @@ export function update(dt, carPos, speedKmh, input, zoneLimit = 50, zoneName = '
   // 3. EVALUATE SEATBELT COMPLIANCE (Mandatory Pre-Drive Driving Test Rule)
   // Vehicle in motion (> 2.5 km/h) without seatbelt fastened
   if (Math.abs(speedKmh) > 2.5 && !getSeatbeltStatus()) {
-    if (now - lastSeatbeltViolationTime > 6000) {
+    if (now - lastSeatbeltViolationTime > 12000) {
       lastSeatbeltViolationTime = now;
       recordViolation('SEATBELT_VIOLATION', {
         speedKmh,
         position: { x: carPos.x, y: carPos.y, z: carPos.z },
-        description: `Vehicle driven at ${Math.round(speedKmh)} km/h without fastening seatbelt! Mandatory pre-drive violation.`,
+        description: `Vehicle driven at ${Math.round(speedKmh)} km/h without fastening seatbelt! Press [B] or click Seatbelt.`,
       });
     }
   }

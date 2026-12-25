@@ -65,45 +65,74 @@ function createRoadSegment(segmentIndex) {
 
   segmentGroup.add(leftSidewalk, rightSidewalk);
 
-  // 4. Concrete Kerb Stones (Concrete 034 PBR)
-  const kerbGeo = new THREE.BoxGeometry(0.3, 0.18, segmentLength);
-  const concreteMat = getConcreteMaterial();
+  // 4. Striped Indian Concrete Kerb Stones (Painted Black & Off-White, shadow-receiving)
+  const kerbBlockLen = 2.0;
+  const numKerbs = Math.floor(segmentLength / kerbBlockLen);
+  const kerbGeo = new THREE.BoxGeometry(0.32, 0.2, kerbBlockLen);
+  const kerbWhiteMat = new THREE.MeshStandardMaterial({ color: 0xc2c0b8, roughness: 0.86, metalness: 0.04 });
+  const kerbBlackMat = new THREE.MeshStandardMaterial({ color: 0x202328, roughness: 0.9, metalness: 0.05 });
 
-  const leftKerb = new THREE.Mesh(kerbGeo, concreteMat);
-  leftKerb.position.set(-(roadCfg.totalWidth / 2 + 0.15), 0.06, segmentLength / 2);
+  for (let k = 0; k < numKerbs; k++) {
+    const kMat = k % 2 === 0 ? kerbWhiteMat : kerbBlackMat;
+    const kz = k * kerbBlockLen + kerbBlockLen / 2;
+    const leftKerb = new THREE.Mesh(kerbGeo, kMat);
+    leftKerb.position.set(-(roadCfg.totalWidth / 2 + 0.16), 0.07, kz);
+    leftKerb.receiveShadow = true;
+    const rightKerb = new THREE.Mesh(kerbGeo, kMat);
+    rightKerb.position.set(roadCfg.totalWidth / 2 + 0.16, 0.07, kz);
+    rightKerb.receiveShadow = true;
+    segmentGroup.add(leftKerb, rightKerb);
+  }
 
-  const rightKerb = new THREE.Mesh(kerbGeo, concreteMat);
-  rightKerb.position.set(roadCfg.totalWidth / 2 + 0.15, 0.06, segmentLength / 2);
+  // 4B. Subtle Worn Tire Tracks with wet specular sheen for dashcam depth
+  const trackGeo = new THREE.PlaneGeometry(0.55, segmentLength);
+  trackGeo.rotateX(-Math.PI / 2);
+  const trackMat = new THREE.MeshStandardMaterial({
+    color: 0x16181c,
+    roughness: 0.34,
+    metalness: 0.22,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
+  [-2.85, -1.55, 1.55, 2.85].forEach((tx) => {
+    const track = new THREE.Mesh(trackGeo, trackMat);
+    track.position.set(tx, 0.043, segmentLength / 2);
+    track.receiveShadow = true;
+    segmentGroup.add(track);
+  });
 
-  segmentGroup.add(leftKerb, rightKerb);
-
-  // 5. Crisp Edge Lines (Solid White)
-  const edgeLineGeo = new THREE.BoxGeometry(0.18, 0.09, segmentLength);
-  const edgeLineMat = new THREE.MeshBasicMaterial({ color: colors.roadMarkings });
+  // 5. Realistic Weathered Edge Lines (Shadow-receiving StandardMaterial, NOT neon Basic)
+  const edgeLineGeo = new THREE.BoxGeometry(0.16, 0.086, segmentLength);
+  const edgeLineMat = new THREE.MeshStandardMaterial({ color: 0xc8cdd4, roughness: 0.84, metalness: 0.04 });
 
   const leftEdgeLine = new THREE.Mesh(edgeLineGeo, edgeLineMat);
-  leftEdgeLine.position.set(-(roadCfg.totalWidth / 2 - 0.25), 0.045, segmentLength / 2);
+  leftEdgeLine.position.set(-(roadCfg.totalWidth / 2 - 0.25), 0.043, segmentLength / 2);
+  leftEdgeLine.receiveShadow = true;
 
   const rightEdgeLine = new THREE.Mesh(edgeLineGeo, edgeLineMat);
-  rightEdgeLine.position.set(roadCfg.totalWidth / 2 - 0.25, 0.045, segmentLength / 2);
+  rightEdgeLine.position.set(roadCfg.totalWidth / 2 - 0.25, 0.043, segmentLength / 2);
+  rightEdgeLine.receiveShadow = true;
 
   segmentGroup.add(leftEdgeLine, rightEdgeLine);
 
-  // 6. Double Center Yellow/White Dashed Markings (LHT Lane Divider at x = 0)
-  const dashMat = new THREE.MeshBasicMaterial({ color: colors.centerDashes });
+  // 6. Double Center Yellow Dashed Markings (Shadow-receiving matte road paint)
+  const dashMat = new THREE.MeshStandardMaterial({ color: 0xd19f22, roughness: 0.82, metalness: 0.04 });
   const dashLength = roadCfg.dashLength;
   const dashGap = roadCfg.dashGap;
   const numDashes = Math.floor(segmentLength / (dashLength + dashGap));
 
   for (let d = 0; d < numDashes; d++) {
-    const dashGeo1 = new THREE.BoxGeometry(0.12, 0.09, dashLength);
+    const dashGeo1 = new THREE.BoxGeometry(0.11, 0.086, dashLength);
     const dashMesh1 = new THREE.Mesh(dashGeo1, dashMat);
     const zPos = d * (dashLength + dashGap) + dashLength / 2;
-    dashMesh1.position.set(-0.1, 0.045, zPos);
+    dashMesh1.position.set(-0.11, 0.043, zPos);
+    dashMesh1.receiveShadow = true;
 
-    const dashGeo2 = new THREE.BoxGeometry(0.12, 0.09, dashLength);
+    const dashGeo2 = new THREE.BoxGeometry(0.11, 0.086, dashLength);
     const dashMesh2 = new THREE.Mesh(dashGeo2, dashMat);
-    dashMesh2.position.set(0.1, 0.045, zPos);
+    dashMesh2.position.set(0.11, 0.043, zPos);
+    dashMesh2.receiveShadow = true;
 
     segmentGroup.add(dashMesh1, dashMesh2);
   }

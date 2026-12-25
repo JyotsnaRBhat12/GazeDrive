@@ -30,15 +30,15 @@ export const CONFIG = {
     dashGap: 4.0,
   },
 
-  // Camera Settings
+  // Camera Settings (Wide-Angle Windshield Dashcam Framing)
   CAMERA: {
-    chaseOffset: { x: 0, y: 2.1, z: -5.6 },
-    chaseLookAtOffset: { x: 0, y: 0.85, z: 8.0 },
-    driverOffset: { x: -0.28, y: 1.30, z: 0.38 },
-    driverLookAtOffset: { x: -0.12, y: 1.22, z: 42.0 },
+    chaseOffset: { x: 0, y: 2.0, z: -5.4 },
+    chaseLookAtOffset: { x: 0, y: 0.85, z: 10.0 },
+    driverOffset: { x: -0.18, y: 1.38, z: 0.42 },
+    driverLookAtOffset: { x: -0.08, y: 1.24, z: 46.0 },
     lerpFactorPosition: 0.14,
-    lerpFactorLookAt: 0.20,
-    fov: 58,
+    lerpFactorLookAt: 0.22,
+    fov: 64,
   },
 
   // Urban Indian City Avenue Environment Palette

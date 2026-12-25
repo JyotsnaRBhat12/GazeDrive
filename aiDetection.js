@@ -5,6 +5,7 @@ import { CONFIG, gaze } from './config.js';
 import { visionMamba } from './visionMamba.js';
 import { gazeCalibration } from './gazeCalibration.js';
 import { scenarioEngine } from './scenarioEngine.js';
+import { getRoadMode } from './dashcamVideo.js';
 
 let faceMesh = null;
 let cocoModel = null;
@@ -1255,7 +1256,8 @@ export function evaluateGazeVsHazards(hazardsList, roadWidth, roadHeight, signsO
       currentGazeFocus = `${spottedHazard.name} (${spottedHazard.distanceM}m)`;
       currentGazeStatus = 'Good';
       currentDistraction = 'Low';
-      if (onHazardStateChanged) {
+      if (onHazardStateChanged && !spottedHazard._eventLogged) {
+        spottedHazard._eventLogged = true;
         onHazardStateChanged({
           type: 'HAZARD_SPOTTED',
           hazard: spottedHazard,
@@ -1263,11 +1265,11 @@ export function evaluateGazeVsHazards(hazardsList, roadWidth, roadHeight, signsO
         });
       }
       hideHazardAlertBanner();
-    } else if (primaryHazard && (primaryHazard.distanceM < 40 || primaryHazard.alertActive)) {
+    } else if (primaryHazard && (primaryHazard.distanceM < 32 || primaryHazard.alertActive)) {
       currentGazeFocus = 'Road (Look Out!)';
       currentGazeStatus = 'Alert';
       currentDistraction = 'High';
-      showHazardAlertBanner(`⚠️ IMMINENT HAZARD: ${primaryHazard.name} (${primaryHazard.distanceM}m)`);
+      showHazardAlertBanner(`${primaryHazard.name} · ${primaryHazard.distanceM}m`);
     } else if (spottedSign) {
       currentGazeFocus = `Sign: ${spottedSign.name} (${spottedSign.distanceM}m)`;
       currentGazeStatus = 'Good';
@@ -1294,12 +1296,14 @@ export function evaluateGazeVsHazards(hazardsList, roadWidth, roadHeight, signsO
     }
   }
 
-  // Draw Bounding Boxes & Traffic Rule Overlays on Road View
-  drawRoadAIOverlay(combinedHazards, roadWidth, roadHeight, gazePoint, signsOverlay, upcomingIntersection, carZ);
+  // Draw Bounding Boxes & Traffic Rule Overlays on Road View (only in 3D Sim mode; Video & CARLA own their own canvas)
+  if (getRoadMode() === 'SIM') {
+    drawRoadAIOverlay(combinedHazards, roadWidth, roadHeight, gazePoint, signsOverlay, upcomingIntersection, carZ);
+  }
 }
 
 /**
- * Draws AI Object Detection Bounding Boxes, Traffic Signboards & Overhead Traffic Junction HUD.
+ * Draws clean, authentic Tesla/ADAS-style overlays on the Road View (no giant cartoon banners).
  */
 function drawRoadAIOverlay(hazardsList, width, height, gazePt, signsOverlay = [], upcomingIntersection = null, carZ = 0) {
   if (!roadOverlayCanvas || !roadOverlayCtx) return;
@@ -1308,192 +1312,109 @@ function drawRoadAIOverlay(hazardsList, width, height, gazePt, signsOverlay = []
   roadOverlayCanvas.height = height;
   roadOverlayCtx.clearRect(0, 0, width, height);
 
-  // 1. Draw Green Translucent Road Lane Guidance Corridor
+  // 1. Subtle thin ADAS Lane-Keep Guide Lines (clean, unobstructed view of asphalt)
   roadOverlayCtx.save();
-  const lanePolyGrad = roadOverlayCtx.createLinearGradient(0, height, 0, height * 0.45);
-  lanePolyGrad.addColorStop(0, 'rgba(0, 210, 180, 0.28)');
-  lanePolyGrad.addColorStop(0.5, 'rgba(0, 210, 180, 0.12)');
-  lanePolyGrad.addColorStop(1, 'rgba(0, 210, 180, 0.0)');
-
-  roadOverlayCtx.fillStyle = lanePolyGrad;
+  roadOverlayCtx.strokeStyle = 'rgba(0, 210, 180, 0.28)';
+  roadOverlayCtx.lineWidth = 1.6;
   roadOverlayCtx.beginPath();
-  roadOverlayCtx.moveTo(width * 0.22, height);
-  roadOverlayCtx.lineTo(width * 0.43, height * 0.52);
-  roadOverlayCtx.lineTo(width * 0.57, height * 0.52);
-  roadOverlayCtx.lineTo(width * 0.78, height);
-  roadOverlayCtx.closePath();
-  roadOverlayCtx.fill();
+  roadOverlayCtx.moveTo(width * 0.24, height * 0.96);
+  roadOverlayCtx.lineTo(width * 0.445, height * 0.54);
+  roadOverlayCtx.moveTo(width * 0.76, height * 0.96);
+  roadOverlayCtx.lineTo(width * 0.555, height * 0.54);
+  roadOverlayCtx.stroke();
 
-  // Lane Guide Lines
-  roadOverlayCtx.strokeStyle = 'rgba(0, 229, 163, 0.55)';
-  roadOverlayCtx.lineWidth = 2.5;
+  // Subtle forward horizon guide ticks
+  roadOverlayCtx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  roadOverlayCtx.lineWidth = 1;
   roadOverlayCtx.beginPath();
-  roadOverlayCtx.moveTo(width * 0.22, height);
-  roadOverlayCtx.lineTo(width * 0.43, height * 0.52);
-  roadOverlayCtx.moveTo(width * 0.78, height);
-  roadOverlayCtx.lineTo(width * 0.57, height * 0.52);
+  roadOverlayCtx.moveTo(width * 0.42, height * 0.54);
+  roadOverlayCtx.lineTo(width * 0.58, height * 0.54);
   roadOverlayCtx.stroke();
   roadOverlayCtx.restore();
 
-  // 2. Traffic Signs Perception Markers
+  // 2. Compact Traffic Sign Indicators (only for signs within 55m, never blocking center road)
   if (signsOverlay && signsOverlay.length > 0) {
     for (const s of signsOverlay) {
+      if (s.distanceM > 55) continue;
       roadOverlayCtx.save();
       const isAck = s.acknowledged;
       let signColor = '#f59e0b';
-      let iconEmoji = '⚠️';
-
-      if (s.type === 'STOP') {
-        signColor = '#ef4444';
-        iconEmoji = '🛑';
-      } else if (s.type === 'SPEED_LIMIT_30') {
-        signColor = '#f59e0b';
-        iconEmoji = '🚸';
-      } else if (s.type === 'PEDESTRIAN_CROSSING') {
-        signColor = '#3b82f6';
-        iconEmoji = '🚶';
-      } else if (s.type === 'GIVE_WAY') {
-        signColor = '#f59e0b';
-        iconEmoji = '⛔';
-      } else if (s.type === 'SPEED_LIMIT_50') {
-        signColor = '#00d2b4';
-        iconEmoji = '⚡';
-      }
+      if (s.type === 'STOP') signColor = '#ef4444';
+      else if (s.type === 'PEDESTRIAN_CROSSING') signColor = '#38bdf8';
+      else if (s.type === 'SPEED_LIMIT_50') signColor = '#00d2b4';
 
       const ringColor = isAck ? '#00e5a3' : signColor;
+      const clampedX = Math.max(70, Math.min(width - 70, s.screenX));
+      const clampedY = Math.max(54, Math.min(height - 54, s.screenY));
 
       roadOverlayCtx.strokeStyle = ringColor;
-      roadOverlayCtx.lineWidth = isAck ? 2.5 : 1.8;
+      roadOverlayCtx.lineWidth = 1.5;
       roadOverlayCtx.beginPath();
-      roadOverlayCtx.arc(s.screenX, s.screenY, 26, 0, Math.PI * 2);
+      roadOverlayCtx.arc(clampedX, clampedY, 16, 0, Math.PI * 2);
       roadOverlayCtx.stroke();
 
-      if (isAck) {
-        roadOverlayCtx.fillStyle = 'rgba(0, 229, 163, 0.2)';
-        roadOverlayCtx.beginPath();
-        roadOverlayCtx.arc(s.screenX, s.screenY, 26, 0, Math.PI * 2);
-        roadOverlayCtx.fill();
-      }
+      const tagText = isAck ? `✓ ${s.name}` : `${s.name} · ${s.distanceM}m`;
+      roadOverlayCtx.font = '600 10px Inter, sans-serif';
+      const tagW = roadOverlayCtx.measureText(tagText).width + 14;
+      const tagH = 19;
+      const tagX = Math.max(8, Math.min(width - tagW - 8, Math.round(clampedX - tagW / 2)));
+      const tagY = Math.max(42, Math.round(clampedY - 32));
 
-      const tagText = isAck
-        ? `✔ NOTICED · ${s.name} (${s.distanceM}m)`
-        : `${iconEmoji} ${s.name} · ${s.distanceM}m`;
-      const tagW = Math.max(140, tagText.length * 7.0);
-      const tagH = 22;
-      const tagX = Math.round(s.screenX - tagW / 2);
-      const tagY = Math.round(s.screenY - 44);
-
-      roadOverlayCtx.fillStyle = isAck ? '#00e5a3' : 'rgba(11, 16, 27, 0.9)';
+      roadOverlayCtx.fillStyle = isAck ? 'rgba(0, 229, 163, 0.9)' : 'rgba(9, 13, 22, 0.82)';
       roadOverlayCtx.strokeStyle = ringColor;
-      roadOverlayCtx.lineWidth = 1.2;
+      roadOverlayCtx.lineWidth = 1;
       roadOverlayCtx.beginPath();
-      roadOverlayCtx.roundRect(tagX, tagY, tagW, tagH, 5);
+      roadOverlayCtx.roundRect(tagX, tagY, tagW, tagH, 4);
       roadOverlayCtx.fill();
       roadOverlayCtx.stroke();
 
-      roadOverlayCtx.fillStyle = isAck ? '#05100c' : '#ffffff';
-      roadOverlayCtx.font = 'bold 10px Inter, sans-serif';
+      roadOverlayCtx.fillStyle = isAck ? '#05100c' : '#f1f5f9';
       roadOverlayCtx.textAlign = 'center';
       roadOverlayCtx.textBaseline = 'middle';
       roadOverlayCtx.fillText(tagText, tagX + tagW / 2, tagY + tagH / 2);
-
       roadOverlayCtx.restore();
     }
   }
 
-  // 3. Overhead Traffic Junction Signal HUD
+  // 3. Sleek, Auto-Sized Traffic Signal Pill (never clips!)
   if (upcomingIntersection) {
     const stopLineDist = Math.round(upcomingIntersection.stopLineZ - carZ);
-    if (stopLineDist > -12 && stopLineDist < 125) {
+    if (stopLineDist > -8 && stopLineDist < 95) {
       roadOverlayCtx.save();
       const state = upcomingIntersection.state;
       const stateColor = state === 'RED' ? '#ef4444' : (state === 'YELLOW' ? '#f59e0b' : '#10b981');
-      const pillW = 390;
-      const pillH = 34;
-      const pillX = Math.round(width * 0.5 - pillW / 2);
-      const pillY = 12;
+      const distText = stopLineDist > 0 ? `${stopLineDist}m` : 'IN JUNCTION';
+      const actionText = state === 'RED' ? 'STOP' : (state === 'YELLOW' ? 'CAUTION' : 'PROCEED');
+      const labelStr = `${state} SIGNAL  ·  ${distText}  ·  ${actionText}`;
 
-      roadOverlayCtx.fillStyle = 'rgba(11, 16, 27, 0.94)';
+      roadOverlayCtx.font = '700 10.5px Inter, sans-serif';
+      const textW = roadOverlayCtx.measureText(labelStr).width;
+      const pillW = textW + 76;
+      const pillH = 26;
+      const pillX = Math.round(width * 0.5 - pillW / 2);
+      const pillY = 10;
+
+      roadOverlayCtx.fillStyle = 'rgba(8, 12, 20, 0.86)';
       roadOverlayCtx.strokeStyle = stateColor;
-      roadOverlayCtx.lineWidth = 1.8;
-      roadOverlayCtx.shadowColor = stateColor;
-      roadOverlayCtx.shadowBlur = 10;
+      roadOverlayCtx.lineWidth = 1.4;
       roadOverlayCtx.beginPath();
-      roadOverlayCtx.roundRect(pillX, pillY, pillW, pillH, 17);
+      roadOverlayCtx.roundRect(pillX, pillY, pillW, pillH, 13);
       roadOverlayCtx.fill();
       roadOverlayCtx.stroke();
-      roadOverlayCtx.shadowBlur = 0;
 
-      const lightRadius = 6.0;
-      const lightStartX = pillX + 22;
-      const lightY = pillY + pillH / 2;
-
-      // Red
-      roadOverlayCtx.beginPath();
-      roadOverlayCtx.arc(lightStartX, lightY, lightRadius, 0, Math.PI * 2);
-      roadOverlayCtx.fillStyle = state === 'RED' ? '#ef4444' : 'rgba(239, 68, 68, 0.22)';
-      roadOverlayCtx.fill();
-      if (state === 'RED') {
-        roadOverlayCtx.strokeStyle = '#ff8b85';
-        roadOverlayCtx.lineWidth = 1.2;
-        roadOverlayCtx.stroke();
-      }
-
-      // Yellow
-      roadOverlayCtx.beginPath();
-      roadOverlayCtx.arc(lightStartX + 18, lightY, lightRadius, 0, Math.PI * 2);
-      roadOverlayCtx.fillStyle = state === 'YELLOW' ? '#f59e0b' : 'rgba(245, 158, 11, 0.22)';
-      roadOverlayCtx.fill();
-      if (state === 'YELLOW') {
-        roadOverlayCtx.strokeStyle = '#fde047';
-        roadOverlayCtx.lineWidth = 1.2;
-        roadOverlayCtx.stroke();
-      }
-
-      // Green
-      roadOverlayCtx.beginPath();
-      roadOverlayCtx.arc(lightStartX + 36, lightY, lightRadius, 0, Math.PI * 2);
-      roadOverlayCtx.fillStyle = state === 'GREEN' ? '#10b981' : 'rgba(16, 185, 129, 0.22)';
-      roadOverlayCtx.fill();
-      if (state === 'GREEN') {
-        roadOverlayCtx.strokeStyle = '#6ee7b7';
-        roadOverlayCtx.lineWidth = 1.2;
-        roadOverlayCtx.stroke();
-      }
-
-      roadOverlayCtx.fillStyle = stateColor;
-      roadOverlayCtx.font = 'bold 11px Inter, sans-serif';
-      roadOverlayCtx.textAlign = 'left';
-      roadOverlayCtx.textBaseline = 'middle';
-      roadOverlayCtx.fillText(`JUNCTION: ${state}`, lightStartX + 52, lightY);
+      const lx = pillX + 16;
+      const ly = pillY + pillH / 2;
+      [['RED', '#ef4444', 0], ['YELLOW', '#f59e0b', 14], ['GREEN', '#10b981', 28]].forEach(([s, col, off]) => {
+        roadOverlayCtx.beginPath();
+        roadOverlayCtx.arc(lx + off, ly, 4.2, 0, Math.PI * 2);
+        roadOverlayCtx.fillStyle = state === s ? col : 'rgba(255,255,255,0.14)';
+        roadOverlayCtx.fill();
+      });
 
       roadOverlayCtx.fillStyle = '#f8fafc';
-      roadOverlayCtx.font = 'bold 11px Inter, sans-serif';
-      const stopLineText = stopLineDist > 0 ? `🛑 Stop Line: ${stopLineDist}m` : `Crossing Intersection`;
-      roadOverlayCtx.fillText(stopLineText, lightStartX + 165, lightY);
-
-      roadOverlayCtx.fillStyle = '#94a3b8';
-      roadOverlayCtx.font = '9.5px Inter, sans-serif';
-      const ruleText = state === 'RED' ? 'MANDATORY STOP' : (state === 'YELLOW' ? 'CLEAR / PREPARE' : 'CLEAR TO PROCEED');
-      roadOverlayCtx.fillText(ruleText, lightStartX + 288, lightY);
-
-      if (state === 'RED' && stopLineDist < 45 && stopLineDist > 0) {
-        const warnW = 340;
-        const warnH = 22;
-        const warnX = Math.round(width * 0.5 - warnW / 2);
-        const warnY = pillY + pillH + 6;
-
-        roadOverlayCtx.fillStyle = '#ef4444';
-        roadOverlayCtx.beginPath();
-        roadOverlayCtx.roundRect(warnX, warnY, warnW, warnH, 6);
-        roadOverlayCtx.fill();
-
-        roadOverlayCtx.fillStyle = '#0b0f19';
-        roadOverlayCtx.font = '900 10.5px Inter, sans-serif';
-        roadOverlayCtx.textAlign = 'center';
-        roadOverlayCtx.fillText('⚠️ MANDATORY STOP BEHIND SOLID WHITE LINE', width * 0.5, warnY + warnH / 2);
-      }
-
+      roadOverlayCtx.textAlign = 'left';
+      roadOverlayCtx.textBaseline = 'middle';
+      roadOverlayCtx.fillText(labelStr, lx + 42, ly + 0.5);
       roadOverlayCtx.restore();
     }
   }
@@ -1594,32 +1515,21 @@ function drawRoadAIOverlay(hazardsList, width, height, gazePt, signsOverlay = []
     roadOverlayCtx.restore();
   }
 
-  // 6. Vision Mamba (Vim-SS2D) 4-Way O(N) Scanning Beam & Status Badge
+  // 6. Subtle Gaze Reticle & Compact Vision Mamba Pill (no distracting laser scanline!)
   roadOverlayCtx.save();
-  const scanTime = performance.now() * 0.001;
-  const scanY = (scanTime * 160) % height;
-  roadOverlayCtx.strokeStyle = 'rgba(0, 210, 180, 0.28)';
-  roadOverlayCtx.lineWidth = 1.5;
-  roadOverlayCtx.setLineDash([6, 8]);
-  roadOverlayCtx.beginPath();
-  roadOverlayCtx.moveTo(0, scanY);
-  roadOverlayCtx.lineTo(width, scanY);
-  roadOverlayCtx.stroke();
-  roadOverlayCtx.setLineDash([]);
-
-  roadOverlayCtx.fillStyle = 'rgba(11, 16, 27, 0.88)';
-  roadOverlayCtx.strokeStyle = 'rgba(0, 210, 180, 0.4)';
+  roadOverlayCtx.fillStyle = 'rgba(8, 12, 20, 0.72)';
+  roadOverlayCtx.strokeStyle = 'rgba(0, 210, 180, 0.32)';
   roadOverlayCtx.lineWidth = 1;
   roadOverlayCtx.beginPath();
-  roadOverlayCtx.roundRect(12, 12, 230, 24, 6);
+  roadOverlayCtx.roundRect(10, 10, 146, 22, 11);
   roadOverlayCtx.fill();
   roadOverlayCtx.stroke();
 
   roadOverlayCtx.fillStyle = '#00d2b4';
-  roadOverlayCtx.font = 'bold 10px Inter, sans-serif';
+  roadOverlayCtx.font = '600 9.5px Inter, sans-serif';
   roadOverlayCtx.textAlign = 'left';
   roadOverlayCtx.textBaseline = 'middle';
-  roadOverlayCtx.fillText('⚡ Vim-SS2D: 4-Way O(N) Scan Active', 22, 24);
+  roadOverlayCtx.fillText('⚡ Vim-SS2D · Active', 20, 21);
   roadOverlayCtx.restore();
 }
 

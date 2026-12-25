@@ -6,6 +6,9 @@ import { logEvent } from './telemetry.js';
 import { applyCollisionImpact, getSpeedKmh } from './car.js';
 import { recordViolation } from './ruleEngine.js';
 import { scenarioEngine } from './scenarioEngine.js';
+import { loadRealCarModel } from './assetLoader.js';
+
+let glbSpawnCounter = 0;
 
 const registeredHazards = [];
 let sceneRef = null;
@@ -168,6 +171,22 @@ export function createTrafficCarMesh({ color = 0xdc2626, isOncoming = false, isB
   const wRL = createWheel(-0.76, -1.1);
   const wRR = createWheel(0.76, -1.1);
   carGroup.add(wFL, wFR, wRL, wRR);
+
+  // Upgrade blocky procedural car seamlessly to a real detailed .glb vehicle model once loaded
+  const variant = (glbSpawnCounter++ % 2 === 0) ? 'ferrari' : 'concept';
+  const fallbackChildren = [...carGroup.children];
+  loadRealCarModel(variant, color, (realCar) => {
+    // Keep brake light bars visible at rear for clear braking signals
+    fallbackChildren.forEach((child) => {
+      if (child !== tlL && child !== tlR && child !== chmsl) {
+        child.visible = false;
+      }
+    });
+    tlL.position.set(-0.62, 0.72, -1.98);
+    tlR.position.set(0.62, 0.72, -1.98);
+    chmsl.position.set(0, 1.08, -1.32);
+    carGroup.add(realCar);
+  });
 
   // Oncoming vehicles face towards player (+Z)
   if (isOncoming) {

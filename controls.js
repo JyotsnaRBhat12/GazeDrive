@@ -54,6 +54,10 @@ export function init(eventCallbacks = {}) {
 
 
 function handleKeyDown(e) {
+  // Don't hijack typing inside inputs/textareas/selects
+  const tag = document.activeElement && document.activeElement.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
   const key = e.code;
 
   // Prevent page scroll on driving keys
@@ -121,9 +125,9 @@ function handleKeyUp(e) {
  * @returns {Object} Interpolated control state
  */
 export function update(dt) {
-  // Combine Keyboard press + Virtual UI buttons
+  // Combine Keyboard press + Virtual UI buttons (B toggles seatbelt, NOT brake!)
   const keyThrottle = (keysPressed['KeyW'] || keysPressed['ArrowUp']) ? 1.0 : 0.0;
-  const keyBrake = (keysPressed['KeyS'] || keysPressed['ArrowDown'] || keysPressed['KeyB']) ? 1.0 : 0.0;
+  const keyBrake = (keysPressed['KeyS'] || keysPressed['ArrowDown']) ? 1.0 : 0.0;
   const keyHandbrake = keysPressed['Space'] ? 1.0 : 0.0;
 
   let keySteer = 0.0;

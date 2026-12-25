@@ -1,13 +1,14 @@
 # GazeDrive: FastAPI Backend API Server
 # Serves scenarios.json, manages test results, and connects to Gemini Flash for voice viva
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Set
 import json
 import os
 import time
+import asyncio
 
 app = FastAPI(
     title="GazeDrive AI Driver Assessment API",
@@ -332,6 +333,130 @@ def evaluate_viva_response(req: VivaEvaluationRequest):
         "verifiedMetrics": req.metrics,
         "examinerEndorsement": endorsement
     }
+
+# =========================================================================
+# CARLA / UNREAL ENGINE LIVE STREAM & CONTROL WEBSOCKET RELAY
+# Connects carla_bridge.py (GPU simulator PC) <-> GazeDrive browser UI
+# =========================================================================
+class CarlaRelayHub:
+    def __init__(self):
+        self.bridge_ws: Optional[WebSocket] = None
+        self.clients: Set[WebSocket] = set()
+        self.last_telemetry: Dict[str, Any] = {}
+        self.bridge_info: Dict[str, Any] = {
+            "connected": False,
+            "map": None,
+            "weather": "ClearNoon",
+            "vehicle": None,
+            "fps": 0,
+            "lastFrameTs": 0,
+        }
+
+    async def broadcast_bytes(self, data: bytes):
+        dead = []
+        for ws in list(self.clients):
+            try:
+                await ws.send_bytes(data)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+    async def broadcast_json(self, payload: Dict[str, Any]):
+        text = json.dumps(payload)
+        dead = []
+        for ws in list(self.clients):
+            try:
+                await ws.send_text(text)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+    async def send_to_bridge(self, payload: Dict[str, Any]):
+        if self.bridge_ws is None:
+            return
+        try:
+            await self.bridge_ws.send_text(json.dumps(payload))
+        except Exception:
+            self.bridge_ws = None
+            self.bridge_info["connected"] = False
+
+carla_hub = CarlaRelayHub()
+
+@app.get("/api/carla/status")
+def get_carla_status():
+    """Returns live connection status between GazeDrive and CARLA/Unreal Engine bridge."""
+    age_s = (time.time() - carla_hub.bridge_info["lastFrameTs"]) if carla_hub.bridge_info["lastFrameTs"] else None
+    return {
+        **carla_hub.bridge_info,
+        "clientCount": len(carla_hub.clients),
+        "lastFrameAgeSec": round(age_s, 2) if age_s is not None else None,
+        "telemetry": carla_hub.last_telemetry,
+    }
+
+@app.websocket("/ws/carla/bridge")
+async def carla_bridge_ws(websocket: WebSocket):
+    """Receives live JPEG frames & telemetry from carla_bridge.py and forwards driving controls."""
+    await websocket.accept()
+    carla_hub.bridge_ws = websocket
+    carla_hub.bridge_info["connected"] = True
+    await carla_hub.broadcast_json({"type": "status", "connected": True, **carla_hub.bridge_info})
+
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if "bytes" in msg and msg["bytes"] is not None:
+                carla_hub.bridge_info["lastFrameTs"] = time.time()
+                await carla_hub.broadcast_bytes(msg["bytes"])
+            elif "text" in msg and msg["text"]:
+                try:
+                    data = json.loads(msg["text"])
+                except json.JSONDecodeError:
+                    continue
+                msg_type = data.get("type", "telemetry")
+                if msg_type == "telemetry":
+                    carla_hub.last_telemetry = data
+                    carla_hub.bridge_info["fps"] = data.get("fps", 0)
+                    carla_hub.bridge_info["map"] = data.get("map", carla_hub.bridge_info["map"])
+                    carla_hub.bridge_info["weather"] = data.get("weather", carla_hub.bridge_info["weather"])
+                    carla_hub.bridge_info["vehicle"] = data.get("vehicle", carla_hub.bridge_info["vehicle"])
+                elif msg_type == "info":
+                    carla_hub.bridge_info.update({
+                        "map": data.get("map", carla_hub.bridge_info["map"]),
+                        "weather": data.get("weather", carla_hub.bridge_info["weather"]),
+                        "vehicle": data.get("vehicle", carla_hub.bridge_info["vehicle"]),
+                    })
+                await carla_hub.broadcast_json(data)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if carla_hub.bridge_ws is websocket:
+            carla_hub.bridge_ws = None
+            carla_hub.bridge_info["connected"] = False
+            await carla_hub.broadcast_json({"type": "status", "connected": False})
+
+@app.websocket("/ws/carla/client")
+async def carla_client_ws(websocket: WebSocket):
+    """Browser frontend WebSocket: receives live CARLA video frames & sends W/A/S/D driving controls."""
+    await websocket.accept()
+    carla_hub.clients.add(websocket)
+    await websocket.send_text(json.dumps({"type": "status", **carla_hub.bridge_info}))
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                cmd = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            await carla_hub.send_to_bridge(cmd)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        carla_hub.clients.discard(websocket)
 
 if __name__ == "__main__":
     import uvicorn

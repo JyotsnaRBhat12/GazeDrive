@@ -35,7 +35,7 @@ const waterTankBlackMat = new THREE.MeshStandardMaterial({ color: 0x111111, roug
 const waterTankYellowMat = new THREE.MeshStandardMaterial({ color: 0xd4a017, roughness: 0.5 });
 const concreteCurbMat = new THREE.MeshStandardMaterial({ color: 0x827d73, roughness: 0.85 });
 const wireMat = new THREE.LineBasicMaterial({ color: 0x1a1a1a, linewidth: 1 });
-const glassMat = new THREE.MeshStandardMaterial({ color: 0x1c2b3d, roughness: 0.1, metalness: 0.8 });
+const glassMat = new THREE.MeshStandardMaterial({ color: 0x0f1924, roughness: 0.06, metalness: 0.92, envMapIntensity: 1.4 });
 
 /**
  * Creates modular Indian urban multi-storey building (3 to 6 floors).
@@ -567,35 +567,75 @@ export function createSkylineSilhouette() {
 }
 
 /**
- * Creates lush Indian urban shade tree (Neem / Gulmohar).
+ * Creates realistic multi-branch Indian urban shade tree (Neem / Rain Tree).
+ * Replaces cartoon spheres with flared bark trunk, diverging limbs, and layered irregular foliage tufts.
  */
+const treeBarkMat = new THREE.MeshStandardMaterial({ color: 0x362a20, roughness: 0.96, metalness: 0.02 });
+const foliagePalette = [
+  new THREE.MeshStandardMaterial({ color: 0x263d1e, roughness: 0.92, flatShading: true }),
+  new THREE.MeshStandardMaterial({ color: 0x314e24, roughness: 0.88, flatShading: true }),
+  new THREE.MeshStandardMaterial({ color: 0x3e5e2b, roughness: 0.86, flatShading: true }),
+  new THREE.MeshStandardMaterial({ color: 0x1f3118, roughness: 0.95, flatShading: true }),
+];
+const sharedTuftGeo = new THREE.IcosahedronGeometry(0.95, 1);
+
 export function createUrbanTree() {
   const treeGroup = new THREE.Group();
 
-  const trunkGeo = new THREE.CylinderGeometry(0.24, 0.38, 2.4, 8);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a382a, roughness: 0.95 });
-  const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-  trunk.position.y = 1.2;
+  // Main flared trunk
+  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 3.0, 9);
+  const trunk = new THREE.Mesh(trunkGeo, treeBarkMat);
+  trunk.position.y = 1.5;
   trunk.castShadow = true;
+  trunk.receiveShadow = true;
   treeGroup.add(trunk);
 
-  // Lush leafy canopy spheres
-  const foliageMat = new THREE.MeshStandardMaterial({ color: 0x3d6628, roughness: 0.85 });
-  const sphereGeo = new THREE.SphereGeometry(1.6, 8, 8);
+  // Angled primary branches for realistic silhouette
+  const branches = [
+    { x: 0.45, y: 3.1, z: 0.25, rx: 0.22, rz: -0.45, len: 1.8 },
+    { x: -0.48, y: 3.0, z: -0.22, rx: -0.25, rz: 0.42, len: 1.7 },
+    { x: 0.1, y: 3.25, z: -0.5, rx: -0.45, rz: -0.1, len: 1.6 },
+  ];
+  branches.forEach((b) => {
+    const bGeo = new THREE.CylinderGeometry(0.06, 0.14, b.len, 6);
+    const branch = new THREE.Mesh(bGeo, treeBarkMat);
+    branch.position.set(b.x, b.y, b.z);
+    branch.rotation.set(b.rx, 0, b.rz);
+    branch.castShadow = true;
+    treeGroup.add(branch);
+  });
 
-  const c1 = new THREE.Mesh(sphereGeo, foliageMat);
-  c1.position.set(0, 3.2, 0);
-  const c2 = new THREE.Mesh(sphereGeo, foliageMat);
-  c2.position.set(0.8, 3.6, 0.4);
-  c2.scale.set(0.8, 0.8, 0.8);
-  const c3 = new THREE.Mesh(sphereGeo, foliageMat);
-  c3.position.set(-0.7, 3.4, -0.4);
-  c3.scale.set(0.85, 0.85, 0.85);
+  // Layered irregular canopy clusters (dark base inside, sunlit olive outer tufts)
+  const clusters = [
+    [0.0, 4.1, 0.0, 1.35, 0.72, 1.25, 0],
+    [1.05, 3.85, 0.55, 0.95, 0.62, 0.9, 1],
+    [-1.0, 3.8, -0.45, 1.0, 0.62, 0.95, 3],
+    [0.35, 4.55, -0.55, 0.92, 0.55, 0.88, 2],
+    [-0.55, 4.45, 0.55, 0.88, 0.56, 0.85, 1],
+    [0.75, 4.25, -0.85, 0.75, 0.5, 0.72, 2],
+    [-0.85, 4.15, 0.85, 0.72, 0.48, 0.7, 0],
+    [0.1, 4.85, 0.1, 0.85, 0.45, 0.82, 2],
+    [1.35, 3.55, -0.15, 0.65, 0.45, 0.62, 3],
+    [-1.3, 3.55, 0.2, 0.62, 0.44, 0.6, 1],
+    [0.15, 3.6, 1.05, 0.72, 0.46, 0.65, 0],
+  ];
 
-  c1.castShadow = true;
-  c2.castShadow = true;
-  c3.castShadow = true;
-  treeGroup.add(c1, c2, c3);
+  clusters.forEach(([x, y, z, sx, sy, sz, matIdx], idx) => {
+    const tuft = new THREE.Mesh(sharedTuftGeo, foliagePalette[matIdx]);
+    tuft.position.set(x, y, z);
+    tuft.scale.set(sx, sy, sz);
+    tuft.rotation.set(idx * 0.7, idx * 1.1, idx * 0.4);
+    tuft.castShadow = true;
+    tuft.receiveShadow = true;
+    treeGroup.add(tuft);
+  });
+
+  // Ground concrete tree pit border
+  const pitGeo = new THREE.BoxGeometry(1.35, 0.18, 1.35);
+  const pit = new THREE.Mesh(pitGeo, concreteCurbMat);
+  pit.position.y = 0.09;
+  pit.receiveShadow = true;
+  treeGroup.add(pit);
 
   return treeGroup;
 }

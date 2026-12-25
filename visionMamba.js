@@ -345,15 +345,24 @@ export class VisionMambaEngine {
     const patchY = Math.floor((hazardScreenY / roadHeight) * this.gridH);
     const tokenIdx = Math.max(0, Math.min(this.numTokens - 1, patchY * this.gridW + patchX));
 
-    // 2. Spatial Euclidean distance normalized
-    const dx = (gazeScreenX - hazardScreenX) / roadWidth;
-    const dy = (gazeScreenY - hazardScreenY) / roadHeight;
+    // 2. Spatial Euclidean distance normalized (guard against zero viewport)
+    const safeW = Math.max(1, roadWidth || 960);
+    const safeH = Math.max(1, roadHeight || 540);
+    const gx = Number.isFinite(gazeScreenX) ? gazeScreenX : safeW * 0.5;
+    const gy = Number.isFinite(gazeScreenY) ? gazeScreenY : safeH * 0.52;
+    const hx = Number.isFinite(hazardScreenX) ? hazardScreenX : safeW * 0.5;
+    const hy = Number.isFinite(hazardScreenY) ? hazardScreenY : safeH * 0.5;
+    const dx = (gx - hx) / safeW;
+    const dy = (gy - hy) / safeH;
     const normDist = Math.hypot(dx, dy);
 
     // 3. Mathematical State-Space Alignment Score
-    // Using Radial Basis Function (RBF) kernel over spatial SSM manifold
-    const sigma = 0.12; // Visual foveal attention receptive field (~12% screen radius)
-    const alignmentScore = Math.exp(-(normDist * normDist) / (2 * sigma * sigma));
+    // Wider foveal + parafoveal receptive field (sigma = 0.28) so forward-road gaze aligns realistically
+    const sigma = 0.28;
+    const rbfScore = Math.exp(-(normDist * normDist) / (2 * sigma * sigma));
+    // Smooth EMA transition so score doesn't jitter violently
+    const prevScore = (this.inferenceStats.crossAttentionAlignment || 75) / 100;
+    const alignmentScore = prevScore * 0.72 + rbfScore * 0.28;
 
     this.inferenceStats.crossAttentionAlignment = Math.round(alignmentScore * 1000) / 10;
 

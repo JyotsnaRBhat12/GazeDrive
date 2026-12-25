@@ -16,6 +16,8 @@ import { scenarioEngine } from './scenarioEngine.js';
 import * as trafficSigns from './trafficSigns.js';
 import { forceResumeEyes } from './aiDetection.js';
 import { voiceNavigator } from './voiceNavigator.js';
+import { getRoadMode } from './dashcamVideo.js';
+import { sendCarlaControl, isCarlaActive } from './carlaClient.js';
 
 let scene, camera, renderer, clock, dirLight;
 let cameraMode = 'DRIVER'; // Default to Photorealistic First-Person Driver View ('DRIVER' or 'CHASE')
@@ -48,14 +50,15 @@ function initApp() {
   // 2. Camera Setup
   camera = new THREE.PerspectiveCamera(CONFIG.CAMERA.fov, width / height, 0.1, 800);
 
-  // 3. WebGL Renderer Setup with ACES Filmic Tone Mapping & Shadow Mapping
-  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  // 3. WebGL Renderer Setup with Dashcam ACES Filmic Tone Mapping & Crisp Shadows
+  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(width, height);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.25;
+  renderer.toneMappingExposure = 0.94; // Balanced dashcam exposure (no washed-out highlights)
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   container.appendChild(renderer.domElement);
 
@@ -151,27 +154,29 @@ function initApp() {
 }
 
 /**
- * Configures Hemisphere & Directional Sunlight.
+ * Configures Realistic Golden-Hour Hemisphere & Directional Sunlight with long crisp shadows.
  */
 function setupLighting() {
   const hemiLight = new THREE.HemisphereLight(
-    CONFIG.COLORS.hemiSky,
-    CONFIG.COLORS.hemiGround,
-    0.85
+    0x87a8c9, // Cool daylight sky fill
+    0x332c24, // Dark warm asphalt bounce
+    0.65
   );
-  hemiLight.position.set(0, 50, 0);
+  hemiLight.position.set(0, 60, 0);
   scene.add(hemiLight);
 
-  dirLight = new THREE.DirectionalLight(CONFIG.COLORS.sunLight, 1.4);
-  dirLight.position.set(30, 45, 20);
+  dirLight = new THREE.DirectionalLight(0xffe0b2, 2.25); // Warm low-angle sunlight
+  dirLight.position.set(42, 28, 32);
   dirLight.castShadow = true;
 
   dirLight.shadow.mapSize.width = 2048;
   dirLight.shadow.mapSize.height = 2048;
-  dirLight.shadow.camera.near = 0.5;
-  dirLight.shadow.camera.far = 180;
+  dirLight.shadow.camera.near = 1;
+  dirLight.shadow.camera.far = 210;
+  dirLight.shadow.bias = -0.0005;
+  dirLight.shadow.normalBias = 0.02;
 
-  const shadowCamSize = 30;
+  const shadowCamSize = 44;
   dirLight.shadow.camera.left = -shadowCamSize;
   dirLight.shadow.camera.right = shadowCamSize;
   dirLight.shadow.camera.top = shadowCamSize;
@@ -219,7 +224,14 @@ function updateCamera(dt, carMesh, carPos, mode) {
   currentCameraPos.lerp(targetCamPos, Math.min(dt * (posLerp * 60), 1.0));
   currentLookAt.lerp(targetLookAtPos, Math.min(dt * (lookLerp * 60), 1.0));
 
-  camera.position.copy(currentCameraPos);
+  // Subtle dashcam micro-suspension vibration scaled by road speed
+  const spd = car.getSpeedKmh();
+  const vibeAmp = mode === 'DRIVER' && spd > 2 ? Math.min(0.012, spd * 0.00018) : 0;
+  const t = performance.now() * 0.018;
+  const vibeY = vibeAmp * (Math.sin(t) * 0.6 + Math.sin(t * 2.3) * 0.4);
+  const vibeX = vibeAmp * 0.35 * Math.sin(t * 1.4 + 1.1);
+
+  camera.position.set(currentCameraPos.x + vibeX, currentCameraPos.y + vibeY, currentCameraPos.z);
   camera.lookAt(currentLookAt);
 }
 
@@ -253,7 +265,7 @@ function animate() {
   const distanceM = car.getDistanceTraveled();
 
   if (dirLight) {
-    dirLight.position.set(carPos.x + 30, 40, carPos.z + 20);
+    dirLight.position.set(carPos.x + 42, 28, carPos.z + 32);
     dirLight.target.position.copy(carPos);
   }
 
@@ -269,7 +281,14 @@ function animate() {
   const signsOverlay = trafficSigns.getSignsScreenOverlay(camera, w, h, carPos.z);
   const upcomingIntersection = trafficLight.getUpcomingIntersection(carPos.z);
 
-  ruleEngine.update(effectiveDt, carPos, speedKmh, input, signsData.activeZoneLimit, signsData.activeZoneName);
+  if (getRoadMode() === 'SIM') {
+    ruleEngine.update(effectiveDt, carPos, speedKmh, input, signsData.activeZoneLimit, signsData.activeZoneName);
+  }
+
+  // Forward live W/A/S/D driving controls directly to CARLA / Unreal Engine when active
+  if (isCarlaActive()) {
+    sendCarlaControl(input, !hud.isSimPlaying(), car.getCurrentGear() === 'R');
+  }
 
   updateCamera(effectiveDt > 0 ? effectiveDt : dt, car.getCarMesh(), carPos, cameraMode);
 
@@ -288,8 +307,10 @@ function animate() {
     cameraMode,
   });
 
-  // 60 Hz synchronized scenario clock update with gaze fixation & alert-to-freeze reaction test
-  const scenarioState = scenarioEngine.update(effectiveDt > 0 ? effectiveDt : dt, gaze, input, w, h);
+  // 60 Hz synchronized scenario clock update (runs only in 3D Sim mode)
+  const scenarioState = getRoadMode() !== 'SIM'
+    ? scenarioEngine.getState()
+    : scenarioEngine.update(effectiveDt > 0 ? effectiveDt : dt, gaze, input, w, h);
 
   if (gaze.valid) {
     hazards.checkGazeFixation(gaze.x, gaze.y, camera, w, h);
@@ -298,8 +319,8 @@ function animate() {
   const allHazards = hazards.getAllActiveHazards(camera, w, h, carPos.z);
   const hazardDebug = hazards.getHazardDebugInfo(camera, w, h);
 
-  // Google Maps-style spoken voice navigation & road hazard alerts
-  if (effectiveDt > 0) {
+  // Google Maps-style spoken voice navigation & road hazard alerts (only in 3D Sim mode)
+  if (effectiveDt > 0 && getRoadMode() === 'SIM') {
     voiceNavigator.update({
       carPos,
       speedKmh,

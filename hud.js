@@ -23,6 +23,30 @@ import {
   forceResumeEyes,
 } from './aiDetection.js';
 import { visionMamba } from './visionMamba.js';
+import {
+  initDashcamVideo,
+  loadVideoFile,
+  loadBuiltinClip,
+  setRoadMode,
+  getRoadMode,
+  toggleVideoPlayPause,
+  setVideoPlaybackRate,
+  syncVideoWithDriving,
+  resetVideoDrivingState,
+} from './dashcamVideo.js';
+import {
+  initCarlaClient,
+  setCarlaModeActive,
+  connect as connectCarla,
+  sendCarlaWeather,
+  sendCarlaCamera,
+  getCarlaCamera,
+  sendCarlaAutopilot,
+  getCarlaAutopilot,
+  sendCarlaReset,
+  isCarlaActive,
+  isCarlaConnected,
+} from './carlaClient.js';
 import { gazeCalibration } from './gazeCalibration.js';
 import { esp32Haptics } from './esp32Haptics.js';
 import { geminiViva } from './geminiViva.js';
@@ -205,21 +229,28 @@ export function init() {
         <!-- 2. CENTER CONTENT WORKSPACE -->
         <main class="app-center-workspace">
           <!-- TOP: ROAD VIEW (FRONT CAMERA) -->
-          <section class="card-road-view">
+          <section class="card-road-view" id="panel-road-view">
             <div class="card-view-header">
               <div class="view-title-tag">
-                <span class="cam-icon">📷</span>
-                <span>Road View (Front Camera)</span>
+                <span class="cam-icon">📹</span>
+                <span id="road-view-title">Road View (Dashcam Feed)</span>
               </div>
-              <div class="view-header-actions" style="display: flex; align-items: center; gap: 10px;">
-                <button id="btn-toggle-voice" class="cam-toggle-btn" style="border-color: rgba(0, 210, 180, 0.45); color: #00d2b4;" title="Toggle Google Maps-style spoken road navigation alerts [M]">
-                  🔊 Voice: On
+              <div class="view-header-actions">
+                <input type="file" id="dashcam-file-input" accept="video/*" style="display: none;" />
+                <button id="btn-toggle-carla-mode" class="cam-toggle-btn carla-mode-btn" title="Connect to live CARLA / Unreal Engine simulator (Full photorealistic steering & turns)">
+                  🏎️ CARLA
                 </button>
-                <button id="btn-toggle-boxes" class="cam-toggle-btn" style="border-color: rgba(148, 163, 184, 0.35); color: #94a3b8;" title="Toggle visible bounding boxes on road obstacles">
-                  📦 Boxes: Off
+                <button id="btn-toggle-dashcam-mode" class="cam-toggle-btn dashcam-upload-btn" title="Switch between Real Dashcam Video and 3D Sim">
+                  🎬 Real Video
                 </button>
-                <button id="btn-toggle-camera-view" class="cam-toggle-btn" style="border-color: rgba(56, 189, 248, 0.45); color: #38bdf8;" title="Toggle First-Person Cockpit / Third-Person Chase Camera (Press V or C)">
-                  🎥 View: Cockpit [V]
+                <button id="btn-toggle-voice" class="cam-toggle-btn" style="border-color: rgba(0, 210, 180, 0.4); color: #00d2b4;" title="Toggle spoken navigation alerts [M]">
+                  🔊 Voice
+                </button>
+                <button id="btn-toggle-boxes" class="cam-toggle-btn" style="border-color: rgba(148, 163, 184, 0.3); color: #94a3b8;" title="Toggle obstacle bounding boxes">
+                  📦 Boxes
+                </button>
+                <button id="btn-toggle-camera-view" class="cam-toggle-btn" style="border-color: rgba(56, 189, 248, 0.4); color: #38bdf8;" title="Toggle Cockpit / Chase Camera [V]">
+                  🎥 Cockpit [V]
                 </button>
                 <div class="view-live-badge">
                   <span class="live-dot"></span> LIVE
@@ -228,16 +259,99 @@ export function init() {
             </div>
 
             <div class="road-view-stage">
-              <!-- Three.js 3D Simulation Canvas Container -->
-              <div id="canvas-container"></div>
+              <!-- Three.js 3D Simulation Canvas Container (Graded to dashcam look) -->
+              <div id="canvas-container" class="dashcam-graded"></div>
 
-              <!-- Live AI Hazard Detection Overlay Canvas (MediaPipe / COCO-SSD / BBoxes) -->
+              <!-- Real Dashcam Video Player Layer (Hidden until user loads video) -->
+              <video id="real-dashcam-video" playsinline muted loop style="display: none;"></video>
+
+              <!-- Live CARLA / Unreal Engine Video Stream Canvas -->
+              <canvas id="carla-stream-canvas" style="display: none;"></canvas>
+
+              <!-- CARLA Connection Standby Overlay -->
+              <div id="carla-connect-overlay" class="carla-connect-overlay" style="display: none;">
+                <div class="carla-panel">
+                  <div class="carla-panel-title">🏎️ CARLA / Unreal Engine Live Stream</div>
+                  <div class="carla-status-line">
+                    <span id="carla-status-dot" class="carla-dot connecting"></span>
+                    <span id="carla-status-text">Waiting for CARLA bridge…</span>
+                  </div>
+                  <div class="carla-steps">
+                    <div class="carla-step"><span>1</span> Start CARLA on GPU PC: <code>CarlaUE4.exe -quality-level=Low</code></div>
+                    <div class="carla-step"><span>2</span> Start Bridge in terminal: <code>python carla_bridge.py</code></div>
+                    <div class="carla-step"><span>3</span> Drive with <strong>W / A / S / D</strong> — real physics, real turns &amp; photorealism!</div>
+                  </div>
+                  <div class="carla-panel-actions">
+                    <button id="btn-carla-reconnect" class="action-btn-teal">↻ Reconnect</button>
+                    <button id="btn-carla-fallback-3d" class="fc-btn">🛣️ Interactive 3D Sim</button>
+                    <button id="btn-carla-fallback-vid" class="fc-btn">🎬 Real Video</button>
+                  </div>
+                  <div class="carla-note">Full Windows setup guide saved in <strong>CARLA_SETUP.md</strong></div>
+                </div>
+              </div>
+
+              <!-- CARLA Live Control Bar (visible when CARLA mode active) -->
+              <div id="carla-controls-bar" class="dashcam-video-controls carla-controls-bar" style="display: none;">
+                <span id="carla-fps-pill" class="carla-fps-pill">0 FPS</span>
+                <span id="carla-meta-label" class="dc-file-name">CARLA Standby</span>
+                <div class="dc-speed-group">
+                  <button class="carla-weather-btn active" data-weather="ClearNoon">Noon</button>
+                  <button class="carla-weather-btn" data-weather="CloudySunset">Sunset</button>
+                  <button class="carla-weather-btn" data-weather="WetCloudySunset">Wet</button>
+                  <button class="carla-weather-btn" data-weather="HardRainNoon">Rain</button>
+                </div>
+                <button id="btn-carla-autopilot" class="dc-ctrl-btn">🤖 Auto</button>
+                <button id="btn-carla-cam" class="dc-ctrl-btn">🎥 Chase</button>
+                <button id="btn-carla-reset" class="dc-ctrl-btn">↺ Reset</button>
+              </div>
+
+              <!-- Subtle Optical Dashcam Vignette + Realistic Hood / Windshield Trim + REC Telemetry Stamp -->
+              <div class="dashcam-optics-layer">
+                <div class="sim-windshield-trim" aria-hidden="true">
+                  <div class="sim-pillar sim-pillar-left"></div>
+                  <div class="sim-pillar sim-pillar-right"></div>
+                  <div class="sim-dash-lip"></div>
+                </div>
+                <div class="dashcam-stamp-row">
+                  <span class="dc-rec"><span class="dc-rec-dot"></span> REC</span>
+                  <span id="dc-res-label">1080P · 60FPS</span>
+                  <span class="dc-sep">|</span>
+                  <span id="dc-timestamp">2026-12-25 12:00:00</span>
+                  <span class="dc-sep">|</span>
+                  <span id="dc-speed-stamp">0 KM/H</span>
+                  <span class="dc-sep">|</span>
+                  <span>BLR 12.97°N 77.59°E</span>
+                </div>
+                <div class="dashcam-drop-hint">Drop any real .mp4 / .webm dashcam video here</div>
+              </div>
+
+              <!-- Real Dashcam Video Transport Bar (shown only in Real Video mode) -->
+              <div id="dashcam-video-controls" class="dashcam-video-controls" style="display: none;">
+                <button id="btn-vid-playpause" class="dc-ctrl-btn">⏸ Pause</button>
+                <div class="dc-speed-group">
+                  <button class="dc-clip-btn active" data-clip-idx="0">Highway</button>
+                  <button class="dc-clip-btn" data-clip-idx="1">Yellow Lane</button>
+                  <button class="dc-clip-btn" data-clip-idx="2">Expressway</button>
+                </div>
+                <span id="dashcam-file-name" class="dc-file-name" style="display:none;">Highway Day</span>
+                <div class="dc-speed-group">
+                  <button class="dc-speed-btn" data-rate="0.5">0.5×</button>
+                  <button class="dc-speed-btn active" data-rate="1">1×</button>
+                  <button class="dc-speed-btn" data-rate="1.5">1.5×</button>
+                </div>
+                <button id="btn-vid-change" class="dc-ctrl-btn">📂 Upload Video</button>
+              </div>
+
+              <!-- Live AI Hazard Detection Overlay Canvas (MediaPipe / COCO-SSD / ADAS) -->
               <canvas id="road-ai-overlay-canvas"></canvas>
 
               <!-- Dynamic Hazard Alert Banner at Bottom -->
               <div id="road-hazard-alert-banner" class="road-hazard-banner" style="display: none;">
                 <span class="alert-icon">⚠️</span> HAZARD DETECTED
               </div>
+
+              <!-- Live Violation Toast -->
+              <div id="live-violation-toast" class="live-violation-toast" style="display: none;"></div>
 
               <!-- Dynamic Eye Visibility / Closure Pause Alert Overlay -->
               <div id="eye-pause-overlay" class="eye-pause-overlay" style="display: none;">
@@ -492,8 +606,9 @@ export function init() {
             <!-- Manual Control & D-Pad Row -->
             <div class="manual-controls-subpanel">
               <div class="manual-toggle-row">
-                <span>Manual Control</span>
-                <label class="switch">
+                <span>Controls</span>
+                <button id="btn-seatbelt-toggle" class="seatbelt-pill fastened" title="Toggle Seatbelt [B]">🔒 Belt: ON [B]</button>
+                <label class="switch" title="Manual Control">
                   <input type="checkbox" id="chk-manual-control" checked>
                   <span class="slider round"></span>
                 </label>
@@ -502,10 +617,10 @@ export function init() {
               <div class="dpad-buttons-row">
                 <button id="ctrl-btn-left" class="dpad-btn" title="Steer Left [A / ←]">←</button>
                 <button id="ctrl-btn-up" class="dpad-btn" title="Accelerate [W / ↑]">↑</button>
-                <button id="ctrl-btn-down" class="dpad-btn" title="Reverse / Decel [S / ↓]">↓</button>
+                <button id="ctrl-btn-down" class="dpad-btn" title="Brake / Slow [S / ↓]">↓</button>
                 <button id="ctrl-btn-right" class="dpad-btn" title="Steer Right [D / →]">→</button>
-                <button id="ctrl-btn-brake" class="dpad-btn brake-btn" title="Brake [Space]">Brake</button>
-                <button id="ctrl-btn-auto" class="dpad-btn auto-btn" title="AI Auto Cruise">Auto</button>
+                <button id="ctrl-btn-brake" class="dpad-btn brake-btn" title="Stop [Space]">Brake</button>
+                <button id="ctrl-btn-auto" class="dpad-btn auto-btn" title="Toggle Cruise Control (45 km/h)">Auto</button>
               </div>
             </div>
           </section>
@@ -636,6 +751,55 @@ export function init() {
           <button id="btn-save-report" class="footer-btn btn-save"><span class="btn-ic">📥</span> Save Report</button>
         </div>
       </footer>
+
+      <!-- SETTINGS MODAL -->
+      <div id="settings-modal" class="gazedrive-modal-backdrop">
+        <div class="settings-modal-card">
+          <div class="scorecard-header">
+            <div>
+              <div class="scorecard-title">SYSTEM & DASHCAM SETTINGS</div>
+              <div class="scorecard-subtitle">Configure 3D quality, dashcam optics, speed & evaluation</div>
+            </div>
+            <button id="btn-close-settings-x" class="debug-close-btn">✕</button>
+          </div>
+          <div class="settings-grid">
+            <div class="setting-row">
+              <span class="setting-label">Graphics Quality</span>
+              <div class="setting-btn-group">
+                <button class="set-opt-btn" data-quality="LOW">Low</button>
+                <button class="set-opt-btn" data-quality="MEDIUM">Med</button>
+                <button class="set-opt-btn active" data-quality="HIGH">High</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <span class="setting-label">Simulation Speed</span>
+              <div class="setting-btn-group">
+                <button class="set-opt-btn active" data-simspeed="1">1×</button>
+                <button class="set-opt-btn" data-simspeed="1.5">1.5×</button>
+                <button class="set-opt-btn" data-simspeed="2">2×</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <span class="setting-label">Dashcam Color Grading</span>
+              <label class="switch">
+                <input type="checkbox" id="chk-dashcam-grade" checked>
+                <span class="slider round"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <span class="setting-label">Show Hazard Bounding Boxes</span>
+              <label class="switch">
+                <input type="checkbox" id="chk-settings-boxes">
+                <span class="slider round"></span>
+              </label>
+            </div>
+          </div>
+          <div class="scorecard-actions">
+            <button id="btn-settings-reset-sim" class="action-btn-red">🔄 Reset Driving Test</button>
+            <button id="btn-close-settings" class="action-btn-teal">Done</button>
+          </div>
+        </div>
+      </div>
 
       <!-- OFFICIAL SCORECARD MODAL -->
       <div id="driving-test-modal" class="driving-test-modal">
@@ -940,6 +1104,90 @@ export function init() {
   bindEvents();
   startLiveClock();
 
+  // Wire live traffic violation toasts & event log so score changes are always transparent
+  if (ruleEngine.onViolation) {
+    ruleEngine.onViolation((violation) => {
+      showViolationToast(violation);
+    });
+  }
+
+  // Initialize CARLA / Unreal Engine Live Stream Client
+  initCarlaClient({
+    onTelemetry: (tel) => {
+      if (!isCarlaActive()) return;
+      const spd = Math.round(tel.speedKmh || 0);
+      const hdrSpeed = document.getElementById('hdr-speed-val');
+      const arcSpeed = document.getElementById('arc-speed-val');
+      const dcSpeed = document.getElementById('dc-speed-stamp');
+      const hdrGear = document.getElementById('hdr-gear-val');
+      const arcRpm = document.getElementById('arc-rpm-val');
+      const hdrDist = document.getElementById('hdr-dist-hazard');
+      const gaugeArcSpeed = document.getElementById('gauge-arc-speed');
+      const gaugeArcRpm = document.getElementById('gauge-arc-rpm');
+
+      if (hdrSpeed) hdrSpeed.textContent = spd;
+      if (arcSpeed) arcSpeed.textContent = spd;
+      if (dcSpeed) dcSpeed.textContent = `${spd} KM/H`;
+      if (hdrGear && tel.gear) hdrGear.textContent = tel.gear;
+      if (arcRpm && tel.rpm) arcRpm.textContent = tel.rpm;
+      if (hdrDist && tel.nearestVehicleDistM !== null && tel.nearestVehicleDistM !== undefined) {
+        hdrDist.textContent = Math.round(tel.nearestVehicleDistM);
+      }
+      if (gaugeArcSpeed) gaugeArcSpeed.style.strokeDashoffset = 88 * (1 - Math.min(1, spd / 120));
+      if (gaugeArcRpm && tel.rpm) gaugeArcRpm.style.strokeDashoffset = 88 * (1 - Math.min(1, tel.rpm / 6000));
+    },
+    onEvent: (evt) => {
+      showViolationToast({
+        title: evt.title || evt.eventType,
+        penaltyPoints: evt.penaltyPoints || 10,
+      });
+      if (ruleEngine.recordViolation) {
+        ruleEngine.recordViolation(evt.eventType === 'COLLISION' ? 'COLLISION' : 'SOLID_LINE_CROSSING', {
+          description: evt.title,
+        });
+      }
+    },
+  });
+
+  // Initialize Real Dashcam Video Mode (DEFAULT ON LOAD — plays real HD MP4 footage!)
+  initDashcamVideo({
+    onModeChange: (mode) => {
+      const titleEl = document.getElementById('road-view-title');
+      const carlaBtn = document.getElementById('btn-toggle-carla-mode');
+      if (carlaBtn) carlaBtn.classList.toggle('active', mode === 'CARLA');
+      setCarlaModeActive(mode === 'CARLA');
+      if (titleEl) {
+        titleEl.textContent = mode === 'CARLA'
+          ? 'Road View (CARLA / Unreal Engine Live)'
+          : (mode === 'VIDEO' ? 'Road View (Real Dashcam Video + COCO-SSD)' : 'Road View (Interactive 3D Driving)');
+      }
+      logRecentEvent(
+        mode === 'CARLA' ? '🏎️' : (mode === 'VIDEO' ? '🎬' : '🛣️'),
+        mode === 'CARLA'
+          ? 'CARLA Live Stream mode active'
+          : (mode === 'VIDEO' ? 'Real dashcam video active (W/S speed · A/D steer pan)' : 'Interactive 3D driving active (Full steering & turns)'),
+        'Info'
+      );
+    },
+    onDetectionsUpdate: (videoHazards) => {
+      detectedHazardsCache = videoHazards;
+      updateHazardSidebarList(videoHazards);
+      const nearest = videoHazards[0];
+      const hdrDist = document.getElementById('hdr-dist-hazard');
+      if (hdrDist && nearest) hdrDist.textContent = nearest.distanceM;
+    },
+    onLaneDeparture: (side, spd) => {
+      showViolationToast({
+        title: `Lane Departure (${side})`,
+        penaltyPoints: 5,
+        description: `Drifted toward ${side.toLowerCase()} shoulder at ${Math.round(spd)} km/h`,
+      });
+    },
+  });
+
+  // Start stopped in Interactive 3D Sim so user has 100% manual control from frame 1 (W/A/S/D or click Auto)
+  car.setSpeedKmh(0);
+
   // Initialize MediaPipe Iris & Pretrained AI Detection Engine
   initAIDetection({
     onMetricsUpdated: handleAIMetricsUpdate,
@@ -953,8 +1201,65 @@ export function init() {
  * Binds UI Event Listeners for controls, navigation, and modals.
  */
 function bindEvents() {
-  // Navigation Tabs
+  // Navigation Tabs (All wired to real views / modals!)
   const navBtns = document.querySelectorAll('.nav-btn');
+  const appBody = document.querySelector('.app-body-layout');
+  const settingsModal = document.getElementById('settings-modal');
+  const openSettings = () => { if (settingsModal) settingsModal.classList.add('active'); };
+  const closeSettings = () => { if (settingsModal) settingsModal.classList.remove('active'); };
+
+  const btnHdrSettings = document.getElementById('btn-hdr-settings');
+  if (btnHdrSettings) btnHdrSettings.addEventListener('click', openSettings);
+  const btnCloseSettings = document.getElementById('btn-close-settings');
+  const btnCloseSettingsX = document.getElementById('btn-close-settings-x');
+  if (btnCloseSettings) btnCloseSettings.addEventListener('click', closeSettings);
+  if (btnCloseSettingsX) btnCloseSettingsX.addEventListener('click', closeSettings);
+  if (settingsModal) settingsModal.addEventListener('click', (e) => { if (e.target === settingsModal) closeSettings(); });
+
+  // Settings Controls
+  document.querySelectorAll('.set-opt-btn[data-quality]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.set-opt-btn[data-quality]').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      if (window.setQuality) window.setQuality(btn.getAttribute('data-quality'));
+    });
+  });
+  document.querySelectorAll('.set-opt-btn[data-simspeed]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.set-opt-btn[data-simspeed]').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      CONFIG.simSpeedMultiplier = parseFloat(btn.getAttribute('data-simspeed')) || 1.0;
+    });
+  });
+  const chkGrade = document.getElementById('chk-dashcam-grade');
+  if (chkGrade) {
+    chkGrade.addEventListener('change', () => {
+      const cc = document.getElementById('canvas-container');
+      if (cc) cc.classList.toggle('dashcam-graded', chkGrade.checked);
+    });
+  }
+  const chkSetBoxes = document.getElementById('chk-settings-boxes');
+  if (chkSetBoxes) {
+    chkSetBoxes.addEventListener('change', () => {
+      const active = toggleObstacleBoxes(chkSetBoxes.checked);
+      const b = document.getElementById('btn-toggle-boxes');
+      if (b) {
+        b.textContent = active ? '📦 Boxes: On' : '📦 Boxes';
+        b.style.color = active ? '#00d2b4' : '#94a3b8';
+      }
+    });
+  }
+  const btnSetReset = document.getElementById('btn-settings-reset-sim');
+  if (btnSetReset) {
+    btnSetReset.addEventListener('click', () => {
+      car.reset();
+      ruleEngine.reset();
+      scenarioEngine.resetTrial();
+      handleReset();
+      closeSettings();
+    });
+  }
+
   navBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = btn.getAttribute('data-tab');
@@ -963,15 +1268,146 @@ function bindEvents() {
         return;
       }
       if (tab === 'analytics') {
+        activeScorecardTab = 'PRACTICAL';
         openModal();
+        return;
+      }
+      if (tab === 'settings') {
+        openSettings();
         return;
       }
       navBtns.forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
+      if (appBody) {
+        appBody.classList.remove('focus-road', 'focus-monitoring', 'focus-hazards');
+        if (tab === 'road') appBody.classList.add('focus-road');
+        else if (tab === 'monitoring') appBody.classList.add('focus-monitoring');
+        else if (tab === 'hazards') appBody.classList.add('focus-hazards');
+      }
+      setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
     });
   });
 
-  // Manual Controls D-Pad
+  // Real Dashcam Video Mode Wiring
+  const dashcamFileInput = document.getElementById('dashcam-file-input');
+  const btnDashcamMode = document.getElementById('btn-toggle-dashcam-mode');
+  const btnVidPlayPause = document.getElementById('btn-vid-playpause');
+  const btnVidChange = document.getElementById('btn-vid-change');
+  const btnVidExit = document.getElementById('btn-vid-exit');
+
+  // CARLA / Unreal Engine Mode Wiring
+  const btnCarlaMode = document.getElementById('btn-toggle-carla-mode');
+  if (btnCarlaMode) {
+    btnCarlaMode.addEventListener('click', () => {
+      setRoadMode(getRoadMode() === 'CARLA' ? 'SIM' : 'CARLA');
+    });
+  }
+  const btnCarlaReconnect = document.getElementById('btn-carla-reconnect');
+  if (btnCarlaReconnect) btnCarlaReconnect.addEventListener('click', () => connectCarla());
+  const btnCarlaFallback3d = document.getElementById('btn-carla-fallback-3d');
+  if (btnCarlaFallback3d) btnCarlaFallback3d.addEventListener('click', () => setRoadMode('SIM'));
+  const btnCarlaFallbackVid = document.getElementById('btn-carla-fallback-vid');
+  if (btnCarlaFallbackVid) btnCarlaFallbackVid.addEventListener('click', () => setRoadMode('VIDEO'));
+  const btnCarlaAuto = document.getElementById('btn-carla-autopilot');
+  if (btnCarlaAuto) {
+    btnCarlaAuto.addEventListener('click', () => {
+      const next = !getCarlaAutopilot();
+      sendCarlaAutopilot(next);
+      btnCarlaAuto.classList.toggle('active', next);
+      btnCarlaAuto.textContent = next ? '🤖 Auto: ON' : '🤖 Auto';
+    });
+  }
+  const btnCarlaCam = document.getElementById('btn-carla-cam');
+  if (btnCarlaCam) {
+    btnCarlaCam.addEventListener('click', () => {
+      const next = getCarlaCamera() === 'dashcam' ? 'chase' : 'dashcam';
+      sendCarlaCamera(next);
+      btnCarlaCam.textContent = next === 'chase' ? '🎥 Dashcam' : '🎥 Chase';
+    });
+  }
+  const btnCarlaReset = document.getElementById('btn-carla-reset');
+  if (btnCarlaReset) btnCarlaReset.addEventListener('click', () => sendCarlaReset());
+  document.querySelectorAll('.carla-weather-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.carla-weather-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      sendCarlaWeather(btn.getAttribute('data-weather'));
+    });
+  });
+
+  // Built-in real dashcam clip switcher
+  document.querySelectorAll('.dc-clip-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.getAttribute('data-clip-idx')) || 0;
+      loadBuiltinClip(idx);
+      const pp = document.getElementById('btn-vid-playpause');
+      if (pp) pp.textContent = '⏸ Pause';
+    });
+  });
+
+  if (btnDashcamMode && dashcamFileInput) {
+    btnDashcamMode.addEventListener('click', () => {
+      if (getRoadMode() === 'VIDEO') {
+        setRoadMode('SIM');
+      } else {
+        loadBuiltinClip(0);
+        car.setSpeedKmh(54);
+      }
+    });
+    dashcamFileInput.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) loadVideoFile(file);
+      dashcamFileInput.value = '';
+    });
+  }
+  if (btnVidPlayPause) {
+    btnVidPlayPause.addEventListener('click', () => {
+      const playing = toggleVideoPlayPause();
+      btnVidPlayPause.textContent = playing ? '⏸ Pause' : '▶ Play';
+    });
+  }
+  if (btnVidChange && dashcamFileInput) {
+    btnVidChange.addEventListener('click', () => dashcamFileInput.click());
+  }
+  if (btnVidExit) {
+    btnVidExit.addEventListener('click', () => setRoadMode('SIM'));
+  }
+  document.querySelectorAll('.dc-speed-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.dc-speed-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      const rate = parseFloat(btn.getAttribute('data-rate')) || 1;
+      setVideoPlaybackRate(rate);
+      car.setSpeedKmh(Math.round(55 * rate));
+    });
+  });
+
+  // Seatbelt Quick Toggle Button
+  const btnSeatbelt = document.getElementById('btn-seatbelt-toggle');
+  if (btnSeatbelt) {
+    btnSeatbelt.addEventListener('click', () => {
+      const state = car.toggleSeatbelt();
+      handleSeatbeltToggle(state);
+    });
+  }
+
+  // View All links
+  const btnViewHazards = document.getElementById('btn-view-all-hazards');
+  if (btnViewHazards) {
+    btnViewHazards.addEventListener('click', () => {
+      activeScorecardTab = 'PRACTICAL';
+      openModal();
+    });
+  }
+  const btnViewEvents = document.getElementById('btn-view-all-events');
+  if (btnViewEvents) {
+    btnViewEvents.addEventListener('click', () => {
+      activeScorecardTab = 'PRACTICAL';
+      openModal();
+    });
+  }
+
+  // Manual Controls D-Pad (Fixed steering direction + safe release on leave/touch!)
   const btnUp = document.getElementById('ctrl-btn-up');
   const btnDown = document.getElementById('ctrl-btn-down');
   const btnLeft = document.getElementById('ctrl-btn-left');
@@ -979,35 +1415,33 @@ function bindEvents() {
   const btnBrake = document.getElementById('ctrl-btn-brake');
   const btnAuto = document.getElementById('ctrl-btn-auto');
 
-  if (btnUp) {
-    btnUp.addEventListener('mousedown', () => setVirtualThrottle(1.0));
-    btnUp.addEventListener('mouseup', () => setVirtualThrottle(0.0));
-  }
-  if (btnDown) {
-    btnDown.addEventListener('mousedown', () => setVirtualBrake(0.8));
-    btnDown.addEventListener('mouseup', () => setVirtualBrake(0.0));
-  }
-  if (btnLeft) {
-    btnLeft.addEventListener('mousedown', () => setVirtualSteer(1.0));
-    btnLeft.addEventListener('mouseup', () => setVirtualSteer(0.0));
-  }
-  if (btnRight) {
-    btnRight.addEventListener('mousedown', () => setVirtualSteer(-1.0));
-    btnRight.addEventListener('mouseup', () => setVirtualSteer(0.0));
-  }
-  if (btnBrake) {
-    btnBrake.addEventListener('mousedown', () => setVirtualBrake(1.0));
-    btnBrake.addEventListener('mouseup', () => setVirtualBrake(0.0));
-  }
+  const bindHold = (el, onPress, onRelease) => {
+    if (!el) return;
+    el.addEventListener('mousedown', onPress);
+    el.addEventListener('mouseup', onRelease);
+    el.addEventListener('mouseleave', onRelease);
+    el.addEventListener('touchstart', (e) => { e.preventDefault(); onPress(); }, { passive: false });
+    el.addEventListener('touchend', onRelease);
+    el.addEventListener('touchcancel', onRelease);
+  };
+
+  bindHold(btnUp, () => setVirtualThrottle(1.0), () => setVirtualThrottle(0.0));
+  bindHold(btnDown, () => setVirtualBrake(0.85), () => setVirtualBrake(0.0));
+  bindHold(btnLeft, () => setVirtualSteer(-1.0), () => setVirtualSteer(0.0)); // Fixed: -1 steers Screen Left!
+  bindHold(btnRight, () => setVirtualSteer(1.0), () => setVirtualSteer(0.0)); // Fixed: +1 steers Screen Right!
+  bindHold(btnBrake, () => setVirtualBrake(1.0), () => setVirtualBrake(0.0));
+
   if (btnAuto) {
     let isAuto = false;
     btnAuto.addEventListener('click', () => {
       isAuto = !isAuto;
       btnAuto.classList.toggle('active', isAuto);
       if (isAuto) {
-        car.setSpeedKmh(45);
-        btnAuto.textContent = 'Auto: ON';
+        car.setSpeedKmh(42);
+        btnAuto.textContent = 'Cruise';
+        logRecentEvent('🤖', 'Cruise control engaged (42 km/h)', 'Info');
       } else {
+        car.setCruiseSpeedKmh(null);
         btnAuto.textContent = 'Auto';
       }
     });
@@ -1556,15 +1990,11 @@ function bindEvents() {
       closeModal();
       closeCalibration();
       closeViva();
+      closeSettings();
     }
     if (e.key === ' ' && calibModal && calibModal.classList.contains('active')) {
       e.preventDefault();
       captureCalibrationSample();
-    }
-    if (e.key === 'c' || e.key === 'C' || e.key === 'h' || e.key === 'H') {
-      if (document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA') {
-        handleEyeToggle();
-      }
     }
   });
 
@@ -1594,13 +2024,8 @@ function bindEvents() {
 
   window.addEventListener('open-mamba-inspector', openMambaModal);
 
-  // Save Report
+  // Save Report (single binding - fixed duplicate export bug!)
   const btnSave = document.getElementById('btn-save-report');
-  if (btnSave) {
-    btnSave.addEventListener('click', () => {
-      exportSession();
-    });
-  }
   if (btnSave) {
     btnSave.addEventListener('click', () => {
       exportSession();
@@ -1711,8 +2136,11 @@ function handleAIMetricsUpdate(metrics) {
  * Hazard State Change Callback.
  */
 function handleHazardStateChange(event) {
-  if (event.type === 'HAZARD_SPOTTED') {
-    logRecentEvent('🚶', `${event.hazard.name} spotted (${event.reactionTimeMs} ms)`, 'High');
+  if (event.type === 'HAZARD_SPOTTED' && event.hazard) {
+    const isPed = event.hazard.type === 'PEDESTRIAN' || event.hazard.name === 'PEDESTRIAN';
+    const icon = isPed ? '🚶' : '🚗';
+    const priority = event.hazard.distanceM < 28 ? 'Medium' : 'Info';
+    logRecentEvent(icon, `${event.hazard.name} spotted (${event.reactionTimeMs} ms)`, priority);
   }
 }
 
@@ -1734,20 +2162,53 @@ export function update(data) {
 
   const roundedSpeed = Math.round(speedKmh);
 
-  // 1. Top Header Speed & Gear
-  const hdrSpeed = document.getElementById('hdr-speed-val');
-  if (hdrSpeed) hdrSpeed.textContent = roundedSpeed;
+  // Sync live driving speed, steering, throttle, brake & eye-pause directly to the real dashcam video
+  if (getRoadMode() === 'VIDEO') {
+    const inp = data.input || { steer: 0, throttle: 0, brake: 0, handbrake: 0 };
+    // Smooth automatic upshift when accelerating with W/↑ so speed isn't stuck at Gear 2 cap (52 km/h)
+    if (inp.throttle > 0.25 && speedKmh > 0) {
+      const gearMax = (CONFIG.GEARS[currentGear] && CONFIG.GEARS[currentGear].maxKmh) || 52;
+      if (speedKmh >= gearMax - 2 && currentGear !== '5' && currentGear !== 'R' && currentGear !== 'N') {
+        car.shiftUp();
+      }
+    }
+    syncVideoWithDriving(
+      speedKmh,
+      isEyesCurrentlyPaused(),
+      inp.steer || 0,
+      inp.throttle || 0,
+      Math.max(inp.brake || 0, inp.handbrake || 0)
+    );
+  }
 
-  const hdrGear = document.getElementById('hdr-gear-val');
-  const hdrGearLabel = document.getElementById('hdr-gear-label');
-  if (hdrGear) hdrGear.textContent = currentGear || 'D';
-  if (hdrGearLabel) hdrGearLabel.textContent = currentGear === 'R' ? 'Reverse' : (currentGear === 'N' ? 'Neutral' : 'Drive');
+  // Dashcam Video Stamp (live speed & clock)
+  const dcSpeedStamp = document.getElementById('dc-speed-stamp');
+  if (dcSpeedStamp) dcSpeedStamp.textContent = `${roundedSpeed} KM/H`;
+  const dcTimestamp = document.getElementById('dc-timestamp');
+  if (dcTimestamp && Math.floor(performance.now() / 1000) !== (dcTimestamp._lastSec || -1)) {
+    const now = new Date();
+    dcTimestamp._lastSec = Math.floor(performance.now() / 1000);
+    dcTimestamp.textContent = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${now.toTimeString().slice(0, 8)}`;
+  }
 
-  // 2. Distance to Upcoming Hazard
-  const nearestHazard = (allHazards && allHazards[0]) || null;
-  const distVal = nearestHazard ? nearestHazard.distanceM : (Math.max(12, Math.round(120 - (distanceM % 120))));
-  const hdrDist = document.getElementById('hdr-dist-hazard');
-  if (hdrDist) hdrDist.textContent = distVal;
+  // 1. Top Header Speed & Gear (when CARLA is live, real CARLA telemetry owns these values)
+  if (!isCarlaConnected()) {
+    const hdrSpeed = document.getElementById('hdr-speed-val');
+    if (hdrSpeed) hdrSpeed.textContent = roundedSpeed;
+
+    const hdrGear = document.getElementById('hdr-gear-val');
+    const hdrGearLabel = document.getElementById('hdr-gear-label');
+    if (hdrGear) hdrGear.textContent = currentGear || 'D';
+    if (hdrGearLabel) hdrGearLabel.textContent = currentGear === 'R' ? 'Reverse' : (currentGear === 'N' ? 'Neutral' : 'Drive');
+  }
+
+  // 2. Distance to Upcoming Hazard (skip 3D hazard overwrite in Video or CARLA mode)
+  if (getRoadMode() === 'SIM') {
+    const nearestHazard = (allHazards && allHazards[0]) || null;
+    const distVal = nearestHazard ? nearestHazard.distanceM : (Math.max(12, Math.round(120 - (distanceM % 120))));
+    const hdrDist = document.getElementById('hdr-dist-hazard');
+    if (hdrDist) hdrDist.textContent = distVal;
+  }
 
   // 3. Driving Elapsed Time (Freezes when test is paused)
   const elapsedSec = Math.max(0, Math.floor((performance.now() - testStartTime - totalPausedDurationMs) / 1000));
@@ -1824,23 +2285,24 @@ export function update(data) {
     data.carPos ? data.carPos.z : 0
   );
 
-  // 6. Right Sidebar: Vehicle Dynamics 3 Circular Gauges
-  const arcSpeed = document.getElementById('arc-speed-val');
-  const gaugeArcSpeed = document.getElementById('gauge-arc-speed');
-  if (arcSpeed) arcSpeed.textContent = roundedSpeed;
-  if (gaugeArcSpeed) {
-    // 88 arc length
-    const speedPct = Math.min(1.0, roundedSpeed / 120);
-    gaugeArcSpeed.style.strokeDashoffset = 88 * (1 - speedPct);
-  }
+  // 6. Right Sidebar: Vehicle Dynamics 3 Circular Gauges (preserve real CARLA telemetry when connected)
+  if (!isCarlaConnected()) {
+    const arcSpeed = document.getElementById('arc-speed-val');
+    const gaugeArcSpeed = document.getElementById('gauge-arc-speed');
+    if (arcSpeed) arcSpeed.textContent = roundedSpeed;
+    if (gaugeArcSpeed) {
+      const speedPct = Math.min(1.0, roundedSpeed / 120);
+      gaugeArcSpeed.style.strokeDashoffset = 88 * (1 - speedPct);
+    }
 
-  const arcRpm = document.getElementById('arc-rpm-val');
-  const gaugeArcRpm = document.getElementById('gauge-arc-rpm');
-  const rpmVal = Math.round(engineRpm || 900 + roundedSpeed * 28);
-  if (arcRpm) arcRpm.textContent = rpmVal;
-  if (gaugeArcRpm) {
-    const rpmPct = Math.min(1.0, rpmVal / 6000);
-    gaugeArcRpm.style.strokeDashoffset = 88 * (1 - rpmPct);
+    const arcRpm = document.getElementById('arc-rpm-val');
+    const gaugeArcRpm = document.getElementById('gauge-arc-rpm');
+    const rpmVal = Math.round(engineRpm || 900 + roundedSpeed * 28);
+    if (arcRpm) arcRpm.textContent = rpmVal;
+    if (gaugeArcRpm) {
+      const rpmPct = Math.min(1.0, rpmVal / 6000);
+      gaugeArcRpm.style.strokeDashoffset = 88 * (1 - rpmPct);
+    }
   }
 
   const arcAccel = document.getElementById('arc-accel-val');
@@ -1852,9 +2314,11 @@ export function update(data) {
     gaugeArcAccel.style.strokeDashoffset = 88 * (1 - accelPct);
   }
 
-  // 7. Update Hazard Detection List in Right Sidebar
-  detectedHazardsCache = allHazards || [];
-  updateHazardSidebarList(allHazards);
+  // 7. Update Hazard Detection List in Right Sidebar (in Video mode, dashcamVideo updates it live)
+  if (getRoadMode() !== 'VIDEO') {
+    detectedHazardsCache = allHazards || [];
+    updateHazardSidebarList(allHazards);
+  }
 
   // 8. Update Eye Closure / Occlusion Pause Logic & UI
   const isEyePaused = isEyesCurrentlyPaused();
@@ -2296,7 +2760,16 @@ export function renderDrivingTestScorecard() {
   }
 }
 
-export function handleSeatbeltToggle(fastened) {}
+export function handleSeatbeltToggle(fastened) {
+  const btn = document.getElementById('btn-seatbelt-toggle');
+  if (btn) {
+    btn.classList.toggle('fastened', fastened);
+    btn.classList.toggle('unfastened', !fastened);
+    btn.textContent = fastened ? '🔒 Belt: ON [B]' : '⚠️ Belt: OFF [B]';
+  }
+  logRecentEvent(fastened ? '🔒' : '⚠️', fastened ? 'Seatbelt fastened' : 'Seatbelt unfastened!', fastened ? 'Info' : 'High');
+}
+
 export function handleGearShift(gear) {
   const hdrGear = document.getElementById('hdr-gear-val');
   const hdrGearLabel = document.getElementById('hdr-gear-label');
@@ -2306,20 +2779,51 @@ export function handleGearShift(gear) {
 
 export function handleReset() {
   testStartTime = performance.now();
+  resetVideoDrivingState();
+  handleSeatbeltToggle(car.getSeatbeltStatus());
+  const toast = document.getElementById('live-violation-toast');
+  if (toast) toast.style.display = 'none';
 }
 
 export function isSimPlaying() {
   return isPlaying && !isEyesCurrentlyPaused();
 }
 
-export function toggleDebug() {}
-export function toggleRulesDebug() {}
-export function showViolationToast(violation) {}
+export function toggleDebug() {
+  toggleObstacleBoxes();
+}
+export function toggleRulesDebug() {
+  activeScorecardTab = 'PRACTICAL';
+  const m = document.getElementById('driving-test-modal');
+  if (m) {
+    renderDrivingTestScorecard();
+    m.classList.toggle('active');
+  }
+}
+
+let violationToastTimer = null;
+export function showViolationToast(violation) {
+  if (!violation) return;
+  const toast = document.getElementById('live-violation-toast');
+  if (toast) {
+    toast.innerHTML = `<span class="vt-icon">⚠️</span><span><strong>${violation.title}</strong> · -${violation.penaltyPoints || 10} pts</span>`;
+    toast.style.display = 'flex';
+    toast.classList.remove('show');
+    void toast.offsetWidth;
+    toast.classList.add('show');
+    if (violationToastTimer) clearTimeout(violationToastTimer);
+    violationToastTimer = setTimeout(() => {
+      toast.style.display = 'none';
+    }, 3400);
+  }
+  logRecentEvent('🚨', `${violation.title} (-${violation.penaltyPoints || 10} pts)`, 'High');
+}
 
 export function updateCameraModeLabel(mode) {
+  // 5. Update `updateCameraModeLabel` to keep buttons crisp
   const btn = document.getElementById('btn-toggle-camera-view');
   if (btn) {
-    btn.innerHTML = mode === 'CHASE' ? '🎥 View: Chase [V]' : '🎥 View: Cockpit [V]';
+    btn.innerHTML = mode === 'CHASE' ? '🎥 Chase [V]' : '🎥 Cockpit [V]';
     btn.style.borderColor = mode === 'CHASE' ? 'rgba(0, 210, 180, 0.5)' : 'rgba(56, 189, 248, 0.45)';
     btn.style.color = mode === 'CHASE' ? 'var(--accent-cyan)' : '#38bdf8';
   }
@@ -2328,9 +2832,9 @@ export function updateCameraModeLabel(mode) {
 export function updateVoiceButtonState(isMuted) {
   const btn = document.getElementById('btn-toggle-voice');
   if (btn) {
-    btn.textContent = isMuted ? '🔇 Voice: Muted' : '🔊 Voice: On';
+    btn.textContent = isMuted ? '🔇 Muted' : '🔊 Voice';
     btn.style.color = isMuted ? '#94a3b8' : '#00d2b4';
-    btn.style.borderColor = isMuted ? 'rgba(148, 163, 184, 0.35)' : 'rgba(0, 210, 180, 0.45)';
+    btn.style.borderColor = isMuted ? 'rgba(148, 163, 184, 0.3)' : 'rgba(0, 210, 180, 0.4)';
   }
 }
 
