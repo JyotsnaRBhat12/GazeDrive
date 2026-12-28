@@ -4,6 +4,12 @@
 
 import { gaze } from './config.js';
 import { visionMamba } from './visionMamba.js';
+import { getSharedCocoModel } from './aiDetection.js';
+
+const carlaDetectCanvas = document.createElement('canvas');
+carlaDetectCanvas.width = 320;
+carlaDetectCanvas.height = 180;
+const carlaDetectCtx = carlaDetectCanvas.getContext('2d', { willReadFrequently: false });
 
 const WS_URL = 'ws://localhost:8000/ws/carla/client';
 
@@ -80,13 +86,7 @@ export function getCarlaTelemetry() {
 
 async function ensureCocoLoaded() {
   if (cocoDetector) return cocoDetector;
-  if (typeof window.cocoSsd !== 'undefined') {
-    try {
-      cocoDetector = await window.cocoSsd.load({ base: 'lite_mobilenet_v2' });
-    } catch (e) {
-      console.warn('[CarlaClient] COCO-SSD unavailable:', e);
-    }
-  }
+  cocoDetector = await getSharedCocoModel();
   return cocoDetector;
 }
 
@@ -189,13 +189,18 @@ async function renderFrameBlob(blob) {
     if (fpsEl) fpsEl.textContent = `${streamFps} FPS`;
   }
 
-  // Throttled live COCO-SSD object detection on CARLA feed (~6 Hz)
-  if (cocoDetector && !isDetecting && now - lastDetectTime > 160) {
+  // Throttled live COCO-SSD object detection on downscaled 320×180 canvas (~3 Hz)
+  if (cocoDetector && !isDetecting && now - lastDetectTime > 340) {
     isDetecting = true;
     lastDetectTime = now;
     try {
-      const raw = await cocoDetector.detect(streamCanvas, 8, 0.42);
-      lastDetections = raw.filter((d) => RELEVANT_CLASSES.has(d.class));
+      carlaDetectCtx.drawImage(streamCanvas, 0, 0, 320, 180);
+      const raw = await cocoDetector.detect(carlaDetectCanvas, 8, 0.42);
+      const sx = w / 320;
+      const sy = h / 180;
+      lastDetections = raw
+        .filter((d) => RELEVANT_CLASSES.has(d.class))
+        .map((d) => ({ ...d, bbox: [d.bbox[0] * sx, d.bbox[1] * sy, d.bbox[2] * sx, d.bbox[3] * sy] }));
       if (lastDetections.length > 0) {
         const d0 = lastDetections[0];
         visionMamba.computeMambaCrossFusion(
@@ -238,7 +243,7 @@ function drawCarlaOverlay(w, h) {
   overlayCtx.font = '600 9.5px Inter, sans-serif';
   overlayCtx.textAlign = 'left';
   overlayCtx.textBaseline = 'middle';
-  overlayCtx.fillText(isBridgeConnected ? `⚡ CARLA Live · ${latestTelemetry.map || 'Town'}` : '⏳ CARLA Standby', 20, 21);
+  overlayCtx.fillText(isBridgeConnected ? `CARLA Live · ${latestTelemetry.map || 'Town'}` : 'CARLA Standby', 20, 21);
   overlayCtx.restore();
 
   // Draw crisp detection corner brackets

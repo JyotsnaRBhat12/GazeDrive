@@ -50,9 +50,9 @@ function initApp() {
   // 2. Camera Setup
   camera = new THREE.PerspectiveCamera(CONFIG.CAMERA.fov, width / height, 0.1, 800);
 
-  // 3. WebGL Renderer Setup with Dashcam ACES Filmic Tone Mapping & Crisp Shadows
+  // 3. WebGL Renderer Setup (balanced pixel ratio & shadows for silky FPS on integrated GPUs)
   renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
   renderer.setSize(width, height);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -169,8 +169,8 @@ function setupLighting() {
   dirLight.position.set(42, 28, 32);
   dirLight.castShadow = true;
 
-  dirLight.shadow.mapSize.width = 2048;
-  dirLight.shadow.mapSize.height = 2048;
+  dirLight.shadow.mapSize.width = 1024;
+  dirLight.shadow.mapSize.height = 1024;
   dirLight.shadow.camera.near = 1;
   dirLight.shadow.camera.far = 210;
   dirLight.shadow.bias = -0.0005;
@@ -264,71 +264,76 @@ function animate() {
   const speedKmh = car.getSpeedKmh();
   const distanceM = car.getDistanceTraveled();
 
-  if (dirLight) {
-    dirLight.position.set(carPos.x + 42, 28, carPos.z + 32);
-    dirLight.target.position.copy(carPos);
-  }
+  const roadMode = getRoadMode();
+  const isSimMode = roadMode === 'SIM';
 
-  road.update(carPos.z);
-  trafficLight.update(effectiveDt, carPos);
-  hazards.update(effectiveDt, carPos, speedKmh, input);
+  // Only update & render the heavy 3D WebGL world when in 3D Sim mode!
+  // Frees 100% of GPU/CPU during Real Dashcam Video & CARLA streaming so playback never lags.
+  let signsData = { activeZoneLimit: 50, activeZoneName: 'Urban Zone' };
+  let signsOverlay = [];
+  let upcomingIntersection = null;
+  let allHazards = [];
+  let hazardDebug = [];
+  let scenarioState = scenarioEngine.getState();
 
   const container = document.getElementById('canvas-container');
   const w = container ? container.clientWidth : window.innerWidth;
   const h = container ? container.clientHeight : window.innerHeight;
 
-  const signsData = trafficSigns.update(effectiveDt > 0 ? effectiveDt : dt, carPos, speedKmh, camera, w, h, gaze);
-  const signsOverlay = trafficSigns.getSignsScreenOverlay(camera, w, h, carPos.z);
-  const upcomingIntersection = trafficLight.getUpcomingIntersection(carPos.z);
+  if (isSimMode) {
+    if (dirLight) {
+      dirLight.position.set(carPos.x + 42, 28, carPos.z + 32);
+      dirLight.target.position.copy(carPos);
+    }
 
-  if (getRoadMode() === 'SIM') {
+    road.update(carPos.z);
+    trafficLight.update(effectiveDt, carPos);
+    hazards.update(effectiveDt, carPos, speedKmh, input);
+
+    signsData = trafficSigns.update(effectiveDt > 0 ? effectiveDt : dt, carPos, speedKmh, camera, w, h, gaze);
+    signsOverlay = trafficSigns.getSignsScreenOverlay(camera, w, h, carPos.z);
+    upcomingIntersection = trafficLight.getUpcomingIntersection(carPos.z);
+
     ruleEngine.update(effectiveDt, carPos, speedKmh, input, signsData.activeZoneLimit, signsData.activeZoneName);
-  }
+    updateCamera(effectiveDt > 0 ? effectiveDt : dt, car.getCarMesh(), carPos, cameraMode);
 
-  // Forward live W/A/S/D driving controls directly to CARLA / Unreal Engine when active
-  if (isCarlaActive()) {
-    sendCarlaControl(input, !hud.isSimPlaying(), car.getCurrentGear() === 'R');
-  }
-
-  updateCamera(effectiveDt > 0 ? effectiveDt : dt, car.getCarMesh(), carPos, cameraMode);
-
-  telemetry.recordFrame({
-    frameIndex,
-    posX: carPos.x,
-    posZ: carPos.z,
-    speedMs,
-    speedKmh,
-    steering: input.steer,
-    throttle: input.throttle,
-    brake: input.brake,
-    seatbelt: car.getSeatbeltStatus(),
-    currentGear: car.getCurrentGear(),
-    engineRpm: car.getEngineRpm(),
-    cameraMode,
-  });
-
-  // 60 Hz synchronized scenario clock update (runs only in 3D Sim mode)
-  const scenarioState = getRoadMode() !== 'SIM'
-    ? scenarioEngine.getState()
-    : scenarioEngine.update(effectiveDt > 0 ? effectiveDt : dt, gaze, input, w, h);
-
-  if (gaze.valid) {
-    hazards.checkGazeFixation(gaze.x, gaze.y, camera, w, h);
-  }
-
-  const allHazards = hazards.getAllActiveHazards(camera, w, h, carPos.z);
-  const hazardDebug = hazards.getHazardDebugInfo(camera, w, h);
-
-  // Google Maps-style spoken voice navigation & road hazard alerts (only in 3D Sim mode)
-  if (effectiveDt > 0 && getRoadMode() === 'SIM') {
-    voiceNavigator.update({
-      carPos,
+    telemetry.recordFrame({
+      frameIndex,
+      posX: carPos.x,
+      posZ: carPos.z,
+      speedMs,
       speedKmh,
-      signsOverlay,
-      upcomingIntersection,
-      allHazards,
-      scenarioState,
+      steering: input.steer,
+      throttle: input.throttle,
+      brake: input.brake,
+      seatbelt: car.getSeatbeltStatus(),
+      currentGear: car.getCurrentGear(),
+      engineRpm: car.getEngineRpm(),
+      cameraMode,
     });
+
+    scenarioState = scenarioEngine.update(effectiveDt > 0 ? effectiveDt : dt, gaze, input, w, h);
+
+    if (gaze.valid) {
+      hazards.checkGazeFixation(gaze.x, gaze.y, camera, w, h);
+    }
+
+    allHazards = hazards.getAllActiveHazards(camera, w, h, carPos.z);
+    hazardDebug = hazards.getHazardDebugInfo(camera, w, h);
+
+    if (effectiveDt > 0) {
+      voiceNavigator.update({
+        carPos,
+        speedKmh,
+        signsOverlay,
+        upcomingIntersection,
+        allHazards,
+        scenarioState,
+      });
+    }
+  } else if (isCarlaActive()) {
+    // Forward live W/A/S/D driving controls directly to CARLA / Unreal Engine
+    sendCarlaControl(input, !hud.isSimPlaying(), car.getCurrentGear() === 'R');
   }
 
   hud.update({
@@ -353,8 +358,9 @@ function animate() {
     isStalled: car.isEngineStalledStatus(),
   });
 
-
-  renderer.render(scene, camera);
+  if (isSimMode) {
+    renderer.render(scene, camera);
+  }
 }
 
 function onWindowResize() {

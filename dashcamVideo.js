@@ -4,11 +4,38 @@
 
 import { gaze } from './config.js';
 import { visionMamba } from './visionMamba.js';
+import { getSharedCocoModel } from './aiDetection.js';
+import {
+  initVideoTestEngine,
+  setTestClip,
+  tickVideoTest,
+  notifyBrakeAction,
+  isQuizModalOpen,
+} from './videoTestEngine.js';
+export { setLicenseTestEnabled, isLicenseTestEnabled, triggerChallenge } from './videoTestEngine.js';
+
+// Tiny offscreen canvas makes COCO-SSD inference 5–10x faster with zero video decoder lag
+const DETECT_W = 320;
+const DETECT_H = 180;
+const detectCanvas = document.createElement('canvas');
+detectCanvas.width = DETECT_W;
+detectCanvas.height = DETECT_H;
+const detectCtx = detectCanvas.getContext('2d', { willReadFrequently: false });
+
+let lastAppliedTransform = '';
+let lastAppliedRate = 1.0;
+let isVideoBuffering = false;
 
 export const BUILTIN_DASHCAM_CLIPS = [
+  { id: 'bengaluru', label: 'Bengaluru', url: '/videos/bengaluru_road.webm' },
+  { id: 'mumbai', label: 'Mumbai', url: '/videos/mumbai_street.webm' },
+  { id: 'city_bridge', label: 'City Bridge', url: '/videos/city_bridge.webm' },
   { id: 'highway', label: 'Highway Day', url: '/videos/highway_day.mp4' },
   { id: 'city', label: 'Yellow Lane', url: '/videos/city_highway.mp4' },
   { id: 'expressway', label: 'Expressway', url: '/videos/expressway.mp4' },
+  { id: 'white_lane', label: 'White Lane', url: '/videos/white_lane.mp4' },
+  { id: 'shaded_road', label: 'Shaded Curve', url: '/videos/shaded_road.mp4' },
+  { id: 'mountain_pass', label: 'Mountain Pass', url: '/videos/mountain_pass.mp4' },
 ];
 
 let videoEl = null;
@@ -65,6 +92,19 @@ export function initDashcamVideo(callbacks = {}) {
     });
   }
 
+  // Initialize License Reaction Test & Contextual Auto-Quiz Engine
+  initVideoTestEngine({
+    onPauseVideo: () => {
+      if (videoEl && !videoEl.paused) videoEl.pause();
+    },
+    onResumeVideo: () => {
+      if (videoEl && activeMode === 'VIDEO' && !isUserPaused && !isEyePaused) {
+        videoEl.play().catch(() => {});
+      }
+    },
+    onScoreEvent: callbacks.onQuizScoreEvent || null,
+  });
+
   // Start in Interactive 3D Sim (real .glb vehicles + full steering/turning control)
   // Preload COCO-SSD so switching to Real Video or CARLA is instant
   setRoadMode('SIM');
@@ -82,22 +122,47 @@ export function loadBuiltinClip(index = 0) {
   }
 
   isUserPaused = false;
+  isVideoBuffering = true;
   lastDetections = [];
+  lastAppliedTransform = '';
+  lastAppliedRate = 1.0;
+  videoEl.pause();
+  videoEl.preload = 'auto';
   videoEl.src = clip.url;
   videoEl.loop = true;
   videoEl.muted = true;
   videoEl.playsInline = true;
   videoEl.playbackRate = 1.0;
+  videoEl.oncanplay = () => {
+    isVideoBuffering = false;
+    if (!isUserPaused && !isEyePaused && activeMode === 'VIDEO') {
+      videoEl.play().catch(() => {});
+    }
+  };
+  videoEl.onwaiting = () => { isVideoBuffering = true; };
+  videoEl.onplaying = () => { isVideoBuffering = false; };
+  videoEl.load();
   videoEl.play().catch((err) => {
     console.warn('[DashcamVideo] Autoplay blocked, retrying muted:', err);
   });
 
-  // Update active clip buttons
+  // Update active clip buttons & counter badge
   document.querySelectorAll('.dc-clip-btn').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.getAttribute('data-clip-idx')) === activeClipIdx);
   });
+  const counterEl = document.getElementById('dc-clip-counter');
+  if (counterEl) counterEl.textContent = `${activeClipIdx + 1}/${BUILTIN_DASHCAM_CLIPS.length}`;
 
+  setTestClip(clip.id);
   setRoadMode('VIDEO', clip.label);
+}
+
+export function nextBuiltinClip() {
+  loadBuiltinClip(activeClipIdx + 1);
+}
+
+export function prevBuiltinClip() {
+  loadBuiltinClip(activeClipIdx - 1);
 }
 
 export function getActiveClipIndex() {
@@ -106,22 +171,12 @@ export function getActiveClipIndex() {
 
 export async function ensureCocoLoaded() {
   if (cocoDetector) return cocoDetector;
-  const tryLoad = async () => {
-    if (typeof window.cocoSsd !== 'undefined') {
-      try {
-        cocoDetector = await window.cocoSsd.load({ base: 'lite_mobilenet_v2' });
-        console.log('[DashcamVideo] COCO-SSD ready for real-time dashcam detection.');
-        const lbl = document.getElementById('lbl-processing-state');
-        if (lbl) lbl.textContent = 'COCO-SSD & MediaPipe Active';
-      } catch (e) {
-        console.warn('[DashcamVideo] COCO-SSD load failed:', e);
-      }
-    } else {
-      setTimeout(tryLoad, 800);
-    }
-  };
-  await tryLoad();
-  return cocoDetector;
+  const shared = await getSharedCocoModel();
+  if (shared) {
+    cocoDetector = shared;
+    return cocoDetector;
+  }
+  return null;
 }
 
 export function loadVideoFile(file) {
@@ -129,14 +184,27 @@ export function loadVideoFile(file) {
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = URL.createObjectURL(file);
   isUserPaused = false;
+  isVideoBuffering = true;
   lastDetections = [];
+  lastAppliedTransform = '';
+  lastAppliedRate = 1.0;
+  videoEl.pause();
+  videoEl.preload = 'auto';
   videoEl.src = objectUrl;
   videoEl.loop = true;
   videoEl.muted = true;
   videoEl.playsInline = true;
+  videoEl.oncanplay = () => {
+    isVideoBuffering = false;
+    if (!isUserPaused && !isEyePaused && activeMode === 'VIDEO') {
+      videoEl.play().catch(() => {});
+    }
+  };
+  videoEl.load();
   videoEl.play().catch((err) => console.warn('[DashcamVideo] Play blocked:', err));
 
   document.querySelectorAll('.dc-clip-btn').forEach((btn) => btn.classList.remove('active'));
+  setTestClip('custom');
   setRoadMode('VIDEO', file.name);
   ensureCocoLoaded();
 }
@@ -156,7 +224,7 @@ export function setRoadMode(mode, label = '') {
     if (simFrame) simFrame.classList.add('video-mode');
     if (fileLabel && label) fileLabel.textContent = label.length > 22 ? `${label.slice(0, 20)}…` : label;
     if (modeBtn) {
-      modeBtn.textContent = '🛣️ 3D Sim';
+      modeBtn.textContent = '3D Sim';
       modeBtn.classList.add('active');
     }
     if (videoEl && !isUserPaused && !isEyePaused) {
@@ -173,7 +241,7 @@ export function setRoadMode(mode, label = '') {
     if (dashcamBar) dashcamBar.style.display = 'none';
     if (simFrame) simFrame.classList.add('video-mode');
     if (modeBtn) {
-      modeBtn.textContent = '🎬 Real Video';
+      modeBtn.textContent = 'Real Video';
       modeBtn.classList.remove('active');
     }
     stopVideoLoop();
@@ -187,7 +255,7 @@ export function setRoadMode(mode, label = '') {
     if (dashcamBar) dashcamBar.style.display = 'none';
     if (simFrame) simFrame.classList.remove('video-mode');
     if (modeBtn) {
-      modeBtn.textContent = '🎬 Real Video';
+      modeBtn.textContent = 'Real Video';
       modeBtn.classList.remove('active');
     }
     stopVideoLoop();
@@ -248,24 +316,33 @@ export function syncVideoWithDriving(speedKmh, eyePaused, steerInput = 0, thrott
     }
   }
 
-  // Apply physical camera pan, roll & throttle/brake pitch zoom to real dashcam video
-  const panPct = -virtualLaneOffset * 6.8; // % shift so video stays inside frame
+  // Apply physical camera pan, roll & throttle/brake pitch zoom (ONLY write DOM when changed!)
+  const panPct = -virtualLaneOffset * 6.8;
   const rollDeg = -steerInput * 1.45;
   const scaleAmt = 1.17 + currentThrottleSurge * 0.025 - currentBrakeGlow * 0.02;
-  videoEl.style.transform = `scale(${scaleAmt.toFixed(3)}) translateX(${panPct.toFixed(2)}%) rotate(${rollDeg.toFixed(2)}deg)`;
+  const nextTransform = `scale(${scaleAmt.toFixed(2)}) translateX(${panPct.toFixed(1)}%) rotate(${rollDeg.toFixed(1)}deg)`;
+  if (nextTransform !== lastAppliedTransform) {
+    lastAppliedTransform = nextTransform;
+    videoEl.style.transform = nextTransform;
+  }
 
-  if (isEyePaused || isUserPaused || speedKmh < 1.0) {
+  if (brakeInput > 0.25) {
+    notifyBrakeAction();
+  }
+
+  if (isEyePaused || isUserPaused || isQuizModalOpen() || speedKmh < 1.0) {
     if (!videoEl.paused) videoEl.pause();
     return;
   }
 
-  if (videoEl.paused) {
+  if (videoEl.paused && videoEl.readyState >= 2) {
     videoEl.play().catch(() => {});
   }
 
-  // Smoothly map driving speed (0–120 km/h) to dashcam playback rate (0.2x–2.2x)
-  const targetRate = Math.max(0.2, Math.min(2.2, speedKmh / 55));
-  if (Math.abs(videoEl.playbackRate - targetRate) > 0.05) {
+  // Smoothly map driving speed (0–120 km/h) to dashcam playback rate — only update on >=0.12 delta
+  const targetRate = Math.max(0.25, Math.min(2.0, speedKmh / 55));
+  if (Math.abs(lastAppliedRate - targetRate) >= 0.12) {
+    lastAppliedRate = targetRate;
     videoEl.playbackRate = targetRate;
   }
 }
@@ -300,14 +377,23 @@ function startVideoLoop() {
       overlayCanvas.height = h;
     }
 
-    // Run real-time COCO-SSD detection on live dashcam video frames (~8 Hz)
+    // Run lightweight COCO-SSD detection on downscaled 320×180 canvas (~3 Hz) so video stays silky 60 FPS!
     const now = performance.now();
-    if (cocoDetector && !isDetecting && videoEl.readyState >= 2 && now - lastDetectTime > 125) {
+    if (cocoDetector && !isDetecting && !isVideoBuffering && videoEl.readyState >= 2 && now - lastDetectTime > 320) {
       isDetecting = true;
       lastDetectTime = now;
       try {
-        const raw = await cocoDetector.detect(videoEl, 10, 0.38);
-        lastDetections = raw.filter((d) => RELEVANT_CLASSES.has(d.class));
+        detectCtx.drawImage(videoEl, 0, 0, DETECT_W, DETECT_H);
+        const raw = await cocoDetector.detect(detectCanvas, 8, 0.4);
+        const sx = (videoEl.videoWidth || w) / DETECT_W;
+        const sy = (videoEl.videoHeight || h) / DETECT_H;
+        // Scale bboxes back to native video coordinates
+        lastDetections = raw
+          .filter((d) => RELEVANT_CLASSES.has(d.class))
+          .map((d) => ({
+            ...d,
+            bbox: [d.bbox[0] * sx, d.bbox[1] * sy, d.bbox[2] * sx, d.bbox[3] * sy],
+          }));
 
         const vw = videoEl.videoWidth || w;
         const vh = videoEl.videoHeight || h;
@@ -353,6 +439,21 @@ function startVideoLoop() {
       }
     }
 
+    // Drive License Reaction Test checkpoints & live AI auto-quiz triggers
+    const vwTick = videoEl.videoWidth || w;
+    const vhTick = videoEl.videoHeight || h;
+    const mappedForTest = lastDetections.map((d) => ({
+      name: d.class.toUpperCase(),
+      distanceM: Math.max(4, Math.min(95, Math.round(9.5 / Math.max(0.06, d.bbox[3] / vhTick)))),
+    })).sort((a, b) => a.distanceM - b.distanceM);
+
+    tickVideoTest({
+      videoTimeSec: videoEl.currentTime || 0,
+      detections: mappedForTest,
+      brakePressed: currentBrakeGlow > 0.22,
+      isVideoPaused: videoEl.paused,
+    });
+
     drawVideoAdasOverlay(w, h);
   };
 
@@ -383,7 +484,13 @@ function drawVideoAdasOverlay(w, h) {
   overlayCtx.font = '600 9.5px Inter, sans-serif';
   overlayCtx.textAlign = 'left';
   overlayCtx.textBaseline = 'middle';
-  overlayCtx.fillText(cocoDetector ? '⚡ Live ADAS · COCO-SSD' : '⏳ Loading AI Detector…', 20, 21);
+  overlayCtx.fillText(
+    isVideoBuffering
+      ? 'Loading clip…'
+      : (cocoDetector ? 'ADAS · COCO-SSD Active' : 'Initializing detector…'),
+    20,
+    21
+  );
   overlayCtx.restore();
 
   // Object-fit: cover mapping from native video dims to stage dims

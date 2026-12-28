@@ -27,6 +27,8 @@ import {
   initDashcamVideo,
   loadVideoFile,
   loadBuiltinClip,
+  nextBuiltinClip,
+  prevBuiltinClip,
   setRoadMode,
   getRoadMode,
   toggleVideoPlayPause,
@@ -34,6 +36,11 @@ import {
   syncVideoWithDriving,
   resetVideoDrivingState,
 } from './dashcamVideo.js';
+import {
+  setLicenseTestEnabled,
+  isLicenseTestEnabled,
+  triggerChallenge,
+} from './videoTestEngine.js';
 import {
   initCarlaClient,
   setCarlaModeActive,
@@ -152,12 +159,10 @@ export function init() {
 
           <!-- 5. ACTIVE SPEED ZONE & REGULATION -->
           <div class="top-metric-card" id="hdr-zone-card" title="Active Road Regulation & Speed Zone">
-            <div class="metric-icon-wrap">
-              <span id="hdr-zone-icon" style="font-size: 16px;">🚸</span>
-            </div>
             <div class="metric-details">
-              <span class="metric-heading" id="hdr-zone-title">SPEED ZONE</span>
+              <span class="metric-heading" id="hdr-zone-title">LIMIT</span>
               <div class="metric-stat-row">
+                <span id="hdr-zone-icon" style="display:none;"></span>
                 <span id="hdr-zone-limit-val" class="metric-big-num">50</span>
                 <span class="metric-unit">km/h</span>
               </div>
@@ -191,7 +196,9 @@ export function init() {
             <span id="hdr-system-status-text">System Active</span>
           </div>
           <div id="hdr-live-clock" class="hdr-datetime">Apr 26, 2026 04:32 PM</div>
-          <button id="btn-hdr-settings" class="hdr-icon-btn" title="Simulation Settings">⚙️</button>
+          <button id="btn-hdr-settings" class="hdr-icon-btn" title="Simulation Settings">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+          </button>
           <div class="hdr-user-avatar" title="Driver Profile: Active Candidate #402">
             <img src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80" alt="Avatar"/>
           </div>
@@ -204,14 +211,15 @@ export function init() {
       <div class="app-body-layout">
         <!-- 1. LEFT NAVIGATION SIDEBAR -->
         <aside class="app-left-nav">
+          <div class="nav-section-label">Workspace</div>
           <nav class="nav-menu">
-            <button class="nav-btn active" data-tab="dashboard"><span class="nav-icon">🏠</span> Dashboard</button>
-            <button class="nav-btn" data-tab="monitoring"><span class="nav-icon">👤</span> Driver Monitoring</button>
-            <button class="nav-btn" data-tab="road"><span class="nav-icon">🛣️</span> Road View</button>
-            <button class="nav-btn" data-tab="hazards"><span class="nav-icon">⚠️</span> Hazard Detection</button>
-            <button class="nav-btn" data-tab="mamba"><span class="nav-icon">⚡</span> Vision Mamba SSM</button>
-            <button class="nav-btn" data-tab="analytics"><span class="nav-icon">📊</span> Drive Analytics</button>
-            <button class="nav-btn" data-tab="settings"><span class="nav-icon">⚙️</span> Settings</button>
+            <button class="nav-btn active" data-tab="dashboard"><span class="nav-glyph">▪</span> Overview</button>
+            <button class="nav-btn" data-tab="monitoring"><span class="nav-glyph">◦</span> Driver Monitor</button>
+            <button class="nav-btn" data-tab="road"><span class="nav-glyph">◦</span> Road Feed</button>
+            <button class="nav-btn" data-tab="hazards"><span class="nav-glyph">◦</span> Hazard Log</button>
+            <button class="nav-btn" data-tab="mamba"><span class="nav-glyph">◦</span> Vision Mamba</button>
+            <button class="nav-btn" data-tab="analytics"><span class="nav-glyph">◦</span> Scorecard</button>
+            <button class="nav-btn" data-tab="settings"><span class="nav-glyph">◦</span> Settings</button>
           </nav>
 
           <div class="left-status-footer">
@@ -220,8 +228,8 @@ export function init() {
               <span id="lbl-camera-connected">Camera Connected</span>
             </div>
             <div class="status-indicator-row">
-              <span class="status-dot cyan pulse"></span>
-              <span id="lbl-processing-state">Real-time Processing</span>
+              <span class="status-dot cyan"></span>
+              <span id="lbl-processing-state">Pipeline Ready</span>
             </div>
           </div>
         </aside>
@@ -232,29 +240,18 @@ export function init() {
           <section class="card-road-view" id="panel-road-view">
             <div class="card-view-header">
               <div class="view-title-tag">
-                <span class="cam-icon">📹</span>
-                <span id="road-view-title">Road View (Dashcam Feed)</span>
+                <span id="road-view-title">Road View</span>
               </div>
               <div class="view-header-actions">
                 <input type="file" id="dashcam-file-input" accept="video/*" style="display: none;" />
-                <button id="btn-toggle-carla-mode" class="cam-toggle-btn carla-mode-btn" title="Connect to live CARLA / Unreal Engine simulator (Full photorealistic steering & turns)">
-                  🏎️ CARLA
-                </button>
-                <button id="btn-toggle-dashcam-mode" class="cam-toggle-btn dashcam-upload-btn" title="Switch between Real Dashcam Video and 3D Sim">
-                  🎬 Real Video
-                </button>
-                <button id="btn-toggle-voice" class="cam-toggle-btn" style="border-color: rgba(0, 210, 180, 0.4); color: #00d2b4;" title="Toggle spoken navigation alerts [M]">
-                  🔊 Voice
-                </button>
-                <button id="btn-toggle-boxes" class="cam-toggle-btn" style="border-color: rgba(148, 163, 184, 0.3); color: #94a3b8;" title="Toggle obstacle bounding boxes">
-                  📦 Boxes
-                </button>
-                <button id="btn-toggle-camera-view" class="cam-toggle-btn" style="border-color: rgba(56, 189, 248, 0.4); color: #38bdf8;" title="Toggle Cockpit / Chase Camera [V]">
-                  🎥 Cockpit [V]
-                </button>
-                <div class="view-live-badge">
-                  <span class="live-dot"></span> LIVE
+                <div class="header-seg-group">
+                  <button id="btn-toggle-carla-mode" class="cam-toggle-btn carla-mode-btn" title="Connect to live CARLA / Unreal Engine simulator">CARLA</button>
+                  <button id="btn-toggle-dashcam-mode" class="cam-toggle-btn dashcam-upload-btn" title="Switch between Real Dashcam Video and Interactive 3D Sim">Real Video</button>
                 </div>
+                <button id="btn-toggle-voice" class="cam-toggle-btn" title="Toggle spoken navigation alerts [M]">Voice On</button>
+                <button id="btn-toggle-boxes" class="cam-toggle-btn" title="Toggle obstacle bounding boxes">Boxes Off</button>
+                <button id="btn-toggle-camera-view" class="cam-toggle-btn" title="Toggle Cockpit / Chase Camera [V]">Cockpit [V]</button>
+                <div class="view-live-badge"><span class="live-dot"></span> LIVE</div>
               </div>
             </div>
 
@@ -271,7 +268,7 @@ export function init() {
               <!-- CARLA Connection Standby Overlay -->
               <div id="carla-connect-overlay" class="carla-connect-overlay" style="display: none;">
                 <div class="carla-panel">
-                  <div class="carla-panel-title">🏎️ CARLA / Unreal Engine Live Stream</div>
+                  <div class="carla-panel-title">CARLA / Unreal Engine Stream</div>
                   <div class="carla-status-line">
                     <span id="carla-status-dot" class="carla-dot connecting"></span>
                     <span id="carla-status-text">Waiting for CARLA bridge…</span>
@@ -325,21 +322,37 @@ export function init() {
                 <div class="dashcam-drop-hint">Drop any real .mp4 / .webm dashcam video here</div>
               </div>
 
+              <!-- Real Dashcam Video Reaction Window Banner -->
+              <div id="video-reaction-banner" class="video-reaction-banner" style="display: none;">
+                <div class="vr-banner-top">
+                  <span class="vr-dot"></span>
+                  <span id="vr-banner-text">Hazard Ahead — Press [Space] or [S] to Stop</span>
+                </div>
+                <div class="vr-banner-track"><div id="vr-banner-bar" class="vr-banner-bar"></div></div>
+              </div>
+
               <!-- Real Dashcam Video Transport Bar (shown only in Real Video mode) -->
-              <div id="dashcam-video-controls" class="dashcam-video-controls" style="display: none;">
-                <button id="btn-vid-playpause" class="dc-ctrl-btn">⏸ Pause</button>
-                <div class="dc-speed-group">
-                  <button class="dc-clip-btn active" data-clip-idx="0">Highway</button>
-                  <button class="dc-clip-btn" data-clip-idx="1">Yellow Lane</button>
-                  <button class="dc-clip-btn" data-clip-idx="2">Expressway</button>
+              <div id="dashcam-video-controls" class="dashcam-video-controls dashcam-playlist-bar" style="display: none;">
+                <button id="btn-vid-prev" class="dc-ctrl-btn" title="Previous real dashcam video">◀</button>
+                <button id="btn-vid-playpause" class="dc-ctrl-btn">⏸</button>
+                <button id="btn-vid-next" class="dc-ctrl-btn" title="Next real dashcam video">▶</button>
+                <span id="dc-clip-counter" class="dc-clip-counter">1/9</span>
+                <div class="dc-clip-strip">
+                  <button class="dc-clip-btn active" data-clip-idx="0">Bengaluru</button>
+                  <button class="dc-clip-btn" data-clip-idx="1">Mumbai</button>
+                  <button class="dc-clip-btn" data-clip-idx="2">Bridge</button>
+                  <button class="dc-clip-btn" data-clip-idx="3">Highway</button>
+                  <button class="dc-clip-btn" data-clip-idx="4">Yellow</button>
+                  <button class="dc-clip-btn" data-clip-idx="5">Express</button>
+                  <button class="dc-clip-btn" data-clip-idx="6">White</button>
+                  <button class="dc-clip-btn" data-clip-idx="7">Shaded</button>
+                  <button class="dc-clip-btn" data-clip-idx="8">Mountain</button>
                 </div>
-                <span id="dashcam-file-name" class="dc-file-name" style="display:none;">Highway Day</span>
-                <div class="dc-speed-group">
-                  <button class="dc-speed-btn" data-rate="0.5">0.5×</button>
-                  <button class="dc-speed-btn active" data-rate="1">1×</button>
-                  <button class="dc-speed-btn" data-rate="1.5">1.5×</button>
-                </div>
-                <button id="btn-vid-change" class="dc-ctrl-btn">📂 Upload Video</button>
+                <span id="dashcam-file-name" class="dc-file-name" style="display:none;">Bengaluru</span>
+                <button id="btn-vid-test-toggle" class="dc-ctrl-btn dc-test-active" title="Toggle auto stop-and-quiz license test">Test ON</button>
+                <button id="btn-vid-trigger-quiz" class="dc-ctrl-btn" title="Trigger a crossing stop-and-quiz check now">Quiz</button>
+                <span id="dc-test-stats" class="dc-test-stats">Test 0/0</span>
+                <button id="btn-vid-change" class="dc-ctrl-btn" title="Upload your own Indian road .mp4 / .webm clip">Upload</button>
               </div>
 
               <!-- Live AI Hazard Detection Overlay Canvas (MediaPipe / COCO-SSD / ADAS) -->
@@ -387,12 +400,9 @@ export function init() {
             <section class="card-cabin-view">
               <div class="card-view-header">
                 <div class="view-title-tag">
-                  <span class="cam-icon">📷</span>
-                  <span>Cabin View (Driver Camera)</span>
+                  <span>Driver Camera</span>
                 </div>
-                <div class="view-live-badge">
-                  <span class="live-dot"></span> LIVE
-                </div>
+                <div class="view-live-badge"><span class="live-dot"></span> LIVE</div>
               </div>
 
               <div class="cabin-view-stage">
@@ -401,17 +411,17 @@ export function init() {
                 <canvas id="cabin-mesh-overlay-canvas" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5;"></canvas>
 
                 <div class="cabin-controls-bar">
-                  <button id="btn-cabin-toggle-camera" class="cam-toggle-btn" title="Toggle Live Webcam / Demo Candidate Feed">
-                    🎥 <span id="lbl-webcam-toggle">Enable Live Webcam</span>
+                  <button id="btn-cabin-toggle-camera" class="cam-toggle-btn" title="Toggle Live Webcam / Demo Feed">
+                    <span id="lbl-webcam-toggle">Webcam</span>
                   </button>
-                  <button id="btn-cabin-cycle-pose" class="cam-toggle-btn pose-cycle-btn" title="Cycle Driver Attention Pose (Head Pose, Phone, Mirrors, Drowsiness)">
-                    🔄 <span id="lbl-current-pose">Pose: Road Ahead</span>
+                  <button id="btn-cabin-cycle-pose" class="cam-toggle-btn pose-cycle-btn" title="Cycle Driver Attention Pose">
+                    <span id="lbl-current-pose">Road Ahead</span>
                   </button>
                   <button id="btn-cabin-calibrate-gaze" class="cam-toggle-btn calib-btn" title="Run 9-Point Screen Gaze Calibration">
-                    🎯 <span id="lbl-calibration-status">9-Pt Calibration</span>
+                    <span id="lbl-calibration-status">Calibrate</span>
                   </button>
-                  <button id="btn-cabin-simulate-eyes" class="cam-toggle-btn eye-test-btn" title="Test Eyes Closed or Hidden to Verify Pause">
-                    👁️ <span id="lbl-simulate-eyes">Test Eyes: Open</span>
+                  <button id="btn-cabin-simulate-eyes" class="cam-toggle-btn eye-test-btn" title="Test Eyes Closed or Hidden">
+                    <span id="lbl-simulate-eyes">Eyes: Open</span>
                   </button>
                 </div>
               </div>
@@ -421,9 +431,9 @@ export function init() {
             <section class="card-gaze-attention">
               <div class="card-view-header">
                 <div class="view-title-tag">
-                  <span class="cam-icon">👁️</span>
-                  <span>Gaze & Attention (MediaPipe Iris + 3D Head Pose)</span>
+                  <span>Attention Telemetry</span>
                 </div>
+                <span class="header-meta-sub">MediaPipe Iris</span>
               </div>
 
               <div class="gaze-attention-body">
@@ -445,42 +455,42 @@ export function init() {
                 <!-- Attention Checklist -->
                 <div class="attention-metrics-list">
                   <div class="attn-row">
-                    <span class="attn-label"><span class="attn-ico">👁️</span> Eyes Open</span>
+                    <span class="attn-label">Eyes Open</span>
                     <span id="val-eyes-open" class="attn-value green">100% · EAR 0.32</span>
                   </div>
                   <div class="attn-row">
-                    <span class="attn-label"><span class="attn-ico">👤</span> Head Pose</span>
+                    <span class="attn-label">Head Pose</span>
                     <span id="val-head-pose" class="attn-value cyan">Center (0°, 0°)</span>
                   </div>
                   <div class="attn-row">
-                    <span class="attn-label"><span class="attn-ico">🌙</span> Drowsiness</span>
+                    <span class="attn-label">Drowsiness</span>
                     <span id="val-drowsiness" class="attn-value green">Low (PERCLOS 0%)</span>
                   </div>
                   <div class="attn-row">
-                    <span class="attn-label"><span class="attn-ico">🔄</span> Distraction</span>
+                    <span class="attn-label">Distraction</span>
                     <span id="val-distraction" class="attn-value green">Low</span>
                   </div>
                   <div class="attn-row">
-                    <span class="attn-label"><span class="attn-ico">🎯</span> Iris Gaze Vector</span>
+                    <span class="attn-label">Iris Vector</span>
                     <span id="val-iris-vector" class="attn-value cyan">dx: 0.00, dy: 0.00</span>
                   </div>
                   <div class="attn-row">
-                    <span class="attn-label"><span class="attn-ico">💓</span> Blink Rate</span>
+                    <span class="attn-label">Blink Rate</span>
                     <span id="val-blink-rate" class="attn-value green">16 BPM</span>
                   </div>
                   <div class="attn-row">
-                    <span class="attn-label"><span class="attn-ico">⚡</span> Vim-SS2D Match</span>
+                    <span class="attn-label">Vim-SS2D</span>
                     <span id="val-mamba-align" class="attn-value cyan">91.4%</span>
                   </div>
                   <div class="attn-row">
-                    <span class="attn-label"><span class="attn-ico">🧠</span> SSM Norm ||h_t||</span>
+                    <span class="attn-label">SSM Norm</span>
                     <span id="val-mamba-norm" class="attn-value green">1.84</span>
                   </div>
                 </div>
 
                 <!-- Vision Mamba Neural Inspector Trigger -->
                 <button id="btn-open-mamba-modal" class="mamba-launch-btn" title="Inspect Vision Mamba State-Space Neural Network">
-                  ⚡ Inspect Vision Mamba (SS2D) ➔
+                  Inspect Vision Mamba (SS2D) →
                 </button>
 
                 <!-- Gaze Tracking Sparkline Chart -->
@@ -510,10 +520,9 @@ export function init() {
           <section class="side-card hazard-detection-card">
             <div class="side-card-header">
               <div class="side-card-title">
-                <span>🚗</span>
-                <span>Hazard Detection</span>
+                <span>Active Hazards</span>
               </div>
-              <button class="card-link-btn" id="btn-view-all-hazards">View All ➔</button>
+              <button class="card-link-btn" id="btn-view-all-hazards">View All →</button>
             </div>
 
             <div id="hazard-list-container" class="hazard-items-list">
@@ -556,8 +565,7 @@ export function init() {
           <section class="side-card dynamics-card">
             <div class="side-card-header">
               <div class="side-card-title">
-                <span>🚗</span>
-                <span>Vehicle Dynamics & Controls</span>
+                <span>Vehicle Dynamics</span>
               </div>
             </div>
 
@@ -607,7 +615,7 @@ export function init() {
             <div class="manual-controls-subpanel">
               <div class="manual-toggle-row">
                 <span>Controls</span>
-                <button id="btn-seatbelt-toggle" class="seatbelt-pill fastened" title="Toggle Seatbelt [B]">🔒 Belt: ON [B]</button>
+                <button id="btn-seatbelt-toggle" class="seatbelt-pill fastened" title="Toggle Seatbelt [B]">Belt ON [B]</button>
                 <label class="switch" title="Manual Control">
                   <input type="checkbox" id="chk-manual-control" checked>
                   <span class="slider round"></span>
@@ -629,10 +637,9 @@ export function init() {
           <section class="side-card recent-events-card">
             <div class="side-card-header">
               <div class="side-card-title">
-                <span>🕒</span>
-                <span>Recent Events</span>
+                <span>Event Log</span>
               </div>
-              <button class="card-link-btn" id="btn-view-all-events">View All ➔</button>
+              <button class="card-link-btn" id="btn-view-all-events">View All →</button>
             </div>
 
             <div id="recent-events-list" class="recent-events-list">
@@ -667,7 +674,6 @@ export function init() {
           <section class="side-card esp32-haptic-card">
             <div class="side-card-header">
               <div class="side-card-title">
-                <span class="pulse-haptic-icon">📳</span>
                 <span>ESP32 Haptics</span>
               </div>
               <button class="card-link-btn" id="btn-esp32-connect">Connect USB</button>
@@ -746,11 +752,33 @@ export function init() {
         </div>
 
         <div class="footer-actions">
-          <button id="btn-open-viva" class="footer-btn btn-viva" title="Open Traffic Rules Viva Examination"><span class="btn-ic">📋</span> Traffic Rules Viva</button>
-          <button id="btn-end-test" class="footer-btn btn-end"><span class="btn-ic">⏹</span> End Test</button>
-          <button id="btn-save-report" class="footer-btn btn-save"><span class="btn-ic">📥</span> Save Report</button>
+          <button id="btn-open-viva" class="footer-btn btn-viva" title="Open Traffic Rules Viva Examination">Traffic Rules Viva</button>
+          <button id="btn-end-test" class="footer-btn btn-end">End Test</button>
+          <button id="btn-save-report" class="footer-btn btn-save">Export Report</button>
         </div>
       </footer>
+
+      <!-- CONTEXTUAL DRIVING LICENSE REACTION QUIZ MODAL -->
+      <div id="reaction-quiz-modal" class="gazedrive-modal-backdrop">
+        <div class="rq-modal-card">
+          <div class="rq-top-row">
+            <span id="rq-verdict-badge" class="rq-verdict-badge pass">Stopped in 580 ms</span>
+            <span id="rq-citation" class="rq-citation-pill">MVA 2019 · IRC:67</span>
+          </div>
+          <div id="rq-context-label" class="rq-context-label">Pedestrian Crossing · Reasoning Check</div>
+          <h3 id="rq-question-title" class="rq-question-title">Why did you stop?</h3>
+          <p id="rq-question-text" class="rq-question-text"></p>
+          <div id="rq-options-list" class="rq-options-list"></div>
+          <div id="rq-explanation-box" class="rq-explanation-box" style="display: none;">
+            <span class="rq-exp-label">Official Rule Explanation</span>
+            <p id="rq-explanation-text"></p>
+          </div>
+          <div class="rq-actions">
+            <button id="btn-rq-skip" class="fc-btn">Skip</button>
+            <button id="btn-rq-continue" class="action-btn-teal" disabled>Continue Test →</button>
+          </div>
+        </div>
+      </div>
 
       <!-- SETTINGS MODAL -->
       <div id="settings-modal" class="gazedrive-modal-backdrop">
@@ -1158,8 +1186,8 @@ export function init() {
       setCarlaModeActive(mode === 'CARLA');
       if (titleEl) {
         titleEl.textContent = mode === 'CARLA'
-          ? 'Road View (CARLA / Unreal Engine Live)'
-          : (mode === 'VIDEO' ? 'Road View (Real Dashcam Video + COCO-SSD)' : 'Road View (Interactive 3D Driving)');
+          ? 'Road View · CARLA Live'
+          : (mode === 'VIDEO' ? 'Road View · Real Dashcam Video' : 'Road View · 3D Simulation');
       }
       logRecentEvent(
         mode === 'CARLA' ? '🏎️' : (mode === 'VIDEO' ? '🎬' : '🛣️'),
@@ -1182,6 +1210,14 @@ export function init() {
         penaltyPoints: 5,
         description: `Drifted toward ${side.toLowerCase()} shoulder at ${Math.round(spd)} km/h`,
       });
+    },
+    onQuizScoreEvent: (res) => {
+      const tag = res.quizCorrect ? 'Quiz Correct' : 'Quiz Wrong';
+      const react = res.reactedInTime ? `Stopped ${res.reactionMs} ms` : 'Missed stop';
+      logRecentEvent('·', `${res.title} · ${react} · ${tag}`, res.quizCorrect && res.reactedInTime ? 'Info' : 'High');
+      if (!res.reactedInTime && ruleEngine.recordViolation) {
+        ruleEngine.recordViolation('ZEBRA_YIELD_FAILED', { description: `${res.title}: failed to brake in time.` });
+      }
     },
   });
 
@@ -1335,13 +1371,46 @@ function bindEvents() {
     });
   });
 
-  // Built-in real dashcam clip switcher
+  // License Reaction Test Toggle & Manual Trigger
+  const btnVidTestToggle = document.getElementById('btn-vid-test-toggle');
+  if (btnVidTestToggle) {
+    btnVidTestToggle.addEventListener('click', () => {
+      const next = !isLicenseTestEnabled();
+      setLicenseTestEnabled(next);
+      btnVidTestToggle.textContent = next ? 'Test ON' : 'Test OFF';
+      btnVidTestToggle.classList.toggle('dc-test-active', next);
+    });
+  }
+  const btnVidTriggerQuiz = document.getElementById('btn-vid-trigger-quiz');
+  if (btnVidTriggerQuiz) {
+    btnVidTriggerQuiz.addEventListener('click', () => {
+      triggerChallenge('PEDESTRIAN', 'Crossing Ahead — Press [Space] or [S] to Stop', 'MANUAL');
+    });
+  }
+
+  // Built-in real dashcam clip switcher (Prev / Next / Direct pills)
+  const btnVidPrev = document.getElementById('btn-vid-prev');
+  const btnVidNext = document.getElementById('btn-vid-next');
+  if (btnVidPrev) {
+    btnVidPrev.addEventListener('click', () => {
+      prevBuiltinClip();
+      const pp = document.getElementById('btn-vid-playpause');
+      if (pp) pp.textContent = '⏸';
+    });
+  }
+  if (btnVidNext) {
+    btnVidNext.addEventListener('click', () => {
+      nextBuiltinClip();
+      const pp = document.getElementById('btn-vid-playpause');
+      if (pp) pp.textContent = '⏸';
+    });
+  }
   document.querySelectorAll('.dc-clip-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.getAttribute('data-clip-idx')) || 0;
       loadBuiltinClip(idx);
       const pp = document.getElementById('btn-vid-playpause');
-      if (pp) pp.textContent = '⏸ Pause';
+      if (pp) pp.textContent = '⏸';
     });
   });
 
@@ -1363,7 +1432,7 @@ function bindEvents() {
   if (btnVidPlayPause) {
     btnVidPlayPause.addEventListener('click', () => {
       const playing = toggleVideoPlayPause();
-      btnVidPlayPause.textContent = playing ? '⏸ Pause' : '▶ Play';
+      btnVidPlayPause.textContent = playing ? '⏸' : '▶';
     });
   }
   if (btnVidChange && dashcamFileInput) {
@@ -1467,9 +1536,8 @@ function bindEvents() {
   if (btnToggleBoxes) {
     btnToggleBoxes.addEventListener('click', () => {
       const active = toggleObstacleBoxes();
-      btnToggleBoxes.textContent = active ? '📦 Boxes: On' : '📦 Boxes: Off';
-      btnToggleBoxes.style.color = active ? '#00d2b4' : '#94a3b8';
-      btnToggleBoxes.style.borderColor = active ? 'rgba(0, 210, 180, 0.5)' : 'rgba(148, 163, 184, 0.35)';
+      btnToggleBoxes.textContent = active ? 'Boxes On' : 'Boxes Off';
+      btnToggleBoxes.classList.toggle('is-active', active);
     });
   }
 
@@ -2765,9 +2833,9 @@ export function handleSeatbeltToggle(fastened) {
   if (btn) {
     btn.classList.toggle('fastened', fastened);
     btn.classList.toggle('unfastened', !fastened);
-    btn.textContent = fastened ? '🔒 Belt: ON [B]' : '⚠️ Belt: OFF [B]';
+    btn.textContent = fastened ? 'Belt ON [B]' : 'Belt OFF [B]';
   }
-  logRecentEvent(fastened ? '🔒' : '⚠️', fastened ? 'Seatbelt fastened' : 'Seatbelt unfastened!', fastened ? 'Info' : 'High');
+  logRecentEvent('·', fastened ? 'Seatbelt fastened' : 'Seatbelt unfastened', fastened ? 'Info' : 'High');
 }
 
 export function handleGearShift(gear) {
@@ -2823,18 +2891,16 @@ export function updateCameraModeLabel(mode) {
   // 5. Update `updateCameraModeLabel` to keep buttons crisp
   const btn = document.getElementById('btn-toggle-camera-view');
   if (btn) {
-    btn.innerHTML = mode === 'CHASE' ? '🎥 Chase [V]' : '🎥 Cockpit [V]';
-    btn.style.borderColor = mode === 'CHASE' ? 'rgba(0, 210, 180, 0.5)' : 'rgba(56, 189, 248, 0.45)';
-    btn.style.color = mode === 'CHASE' ? 'var(--accent-cyan)' : '#38bdf8';
+    btn.textContent = mode === 'CHASE' ? 'Chase [V]' : 'Cockpit [V]';
+    btn.classList.toggle('is-active', mode === 'CHASE');
   }
 }
 
 export function updateVoiceButtonState(isMuted) {
   const btn = document.getElementById('btn-toggle-voice');
   if (btn) {
-    btn.textContent = isMuted ? '🔇 Muted' : '🔊 Voice';
-    btn.style.color = isMuted ? '#94a3b8' : '#00d2b4';
-    btn.style.borderColor = isMuted ? 'rgba(148, 163, 184, 0.3)' : 'rgba(0, 210, 180, 0.4)';
+    btn.textContent = isMuted ? 'Voice Off' : 'Voice On';
+    btn.classList.toggle('is-active', !isMuted);
   }
 }
 

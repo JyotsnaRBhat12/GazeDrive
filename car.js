@@ -634,7 +634,9 @@ export function update(dt, input) {
         if (input.throttle > 0.05) targetCruiseSpeed = null;
 
         brakeForce = input.brake * carCfg.braking + input.handbrake * carCfg.handbrake;
-        const dragForce = speed * carCfg.drag;
+        // Natural engine braking when throttle is released so car slows down smoothly
+        const coastMultiplier = input.throttle < 0.05 ? 2.4 : 1.0;
+        const dragForce = speed * carCfg.drag * coastMultiplier;
 
         if (speed >= maxGearSpeed) {
           // Reached maximum speed for this gear: Hit rev limiter!
@@ -660,6 +662,20 @@ export function update(dt, input) {
 
       if (speed < 0) speed = 0;
       if (speed > maxGearSpeed) speed = maxGearSpeed;
+
+      // Auto-downshift smoothly when releasing throttle or braking so gear tracks road speed
+      if (input.throttle < 0.05 || isBraking) {
+        const kmhNow = speed * 3.6;
+        if (currentGear === '5' && kmhNow < 60) {
+          currentGear = '4';
+        } else if (currentGear === '4' && kmhNow < 42) {
+          currentGear = '3';
+        } else if (currentGear === '3' && kmhNow < 25) {
+          currentGear = '2';
+        } else if (currentGear === '2' && kmhNow < 10) {
+          currentGear = '1';
+        }
+      }
     }
   }
 

@@ -230,13 +230,43 @@ export async function toggleCabinWebcam() {
   }
 }
 
+let lastFaceSendTime = 0;
+let sharedCocoPromise = null;
+
 /**
- * Sends frames to MediaPipe FaceMesh.
+ * Returns ONE shared lightweight COCO-SSD detector for the whole app
+ * (prevents loading 3 duplicate TensorFlow.js models on integrated GPUs).
+ */
+export async function getSharedCocoModel() {
+  if (cocoModel) return cocoModel;
+  if (sharedCocoPromise) return sharedCocoPromise;
+  if (!window.cocoSsd) return null;
+  sharedCocoPromise = window.cocoSsd
+    .load({ base: 'lite_mobilenet_v2' })
+    .then((m) => {
+      cocoModel = m;
+      isCocoReady = true;
+      const statusEl = document.getElementById('lbl-processing-state');
+      if (statusEl) statusEl.textContent = 'COCO-SSD & MediaPipe Active';
+      return m;
+    })
+    .catch((err) => {
+      console.warn('[GazeDrive AI] COCO-SSD load failed:', err);
+      sharedCocoPromise = null;
+      return null;
+    });
+  return sharedCocoPromise;
+}
+
+/**
+ * Sends frames to MediaPipe FaceMesh (throttled to ~20 FPS for smooth lag-free performance).
  */
 async function processCameraFrames() {
   if (!faceMesh || !cabinVideo || !isWebcamActive) return;
 
-  if (cabinVideo.readyState >= 2) {
+  const now = performance.now();
+  if (cabinVideo.readyState >= 2 && now - lastFaceSendTime >= 50) {
+    lastFaceSendTime = now;
     try {
       await faceMesh.send({ image: cabinVideo });
     } catch (e) {
@@ -1093,58 +1123,59 @@ function drawClosedEyesWarning(w, h) {
 }
 
 /**
- * Loads Pretrained COCO-SSD Model.
+ * Loads the single shared lightweight COCO-SSD model.
  */
 async function loadPretrainedHazardModel() {
   if (isModelLoading || isCocoReady) return;
   isModelLoading = true;
 
-  try {
-    if (window.cocoSsd) {
-      console.log('[GazeDrive AI] Loading Pretrained COCO-SSD Object Detection Model...');
-      cocoModel = await window.cocoSsd.load({ base: 'mobilenet_v2' });
-      isCocoReady = true;
-      console.log('[GazeDrive AI] Pretrained COCO-SSD Model Loaded and Ready for Road Inference!');
-
-      const statusEl = document.getElementById('lbl-processing-state');
-      if (statusEl) statusEl.textContent = 'COCO-SSD & MediaPipe Active';
-
+  if (window.cocoSsd) {
+    const model = await getSharedCocoModel();
+    if (model) {
       runRoadHazardDetection();
     } else {
-      setTimeout(loadPretrainedHazardModel, 800);
+      isModelLoading = false;
+      isCocoReady = true;
     }
-  } catch (err) {
-    console.warn('[GazeDrive AI] Could not load online COCO-SSD model. Using Ground-Truth Hazard Detector:', err);
-    isCocoReady = true;
+  } else {
+    isModelLoading = false;
+    setTimeout(loadPretrainedHazardModel, 1000);
   }
 }
 
 /**
- * Runs periodic object detection on the Road View 3D canvas.
+ * Runs lightweight object detection ONLY in 3D Sim mode (never competes with Video or CARLA decoding!).
  */
+const simDetectCanvas = document.createElement('canvas');
+simDetectCanvas.width = 320;
+simDetectCanvas.height = 180;
+const simDetectCtx = simDetectCanvas.getContext('2d', { willReadFrequently: true });
+
 async function runRoadHazardDetection() {
   if (!isCocoReady) return;
 
-  const container = document.getElementById('canvas-container');
-  const canvas = container ? container.querySelector('canvas') : null;
+  if (getRoadMode() === 'SIM') {
+    const container = document.getElementById('canvas-container');
+    const canvas = container ? container.querySelector('canvas') : null;
 
-  if (canvas) {
-    visionMamba.processFrame(canvas);
-
-    if (cocoModel) {
+    if (canvas && canvas.width > 0 && canvas.height > 0) {
       try {
-        const predictions = await cocoModel.detect(canvas);
-        const roadHazards = predictions.filter(
-          (p) => ['car', 'truck', 'bus', 'person', 'bicycle', 'motorcycle', 'stop sign', 'traffic light'].includes(p.class) && p.score > 0.4
-        );
-        latestPredictedHazards = roadHazards;
+        simDetectCtx.drawImage(canvas, 0, 0, 320, 180);
+        visionMamba.processFrame(simDetectCanvas);
+
+        if (cocoModel) {
+          const predictions = await cocoModel.detect(simDetectCanvas, 6, 0.42);
+          latestPredictedHazards = predictions.filter(
+            (p) => ['car', 'truck', 'bus', 'person', 'bicycle', 'motorcycle', 'stop sign', 'traffic light'].includes(p.class)
+          );
+        }
       } catch (e) {
         // Frame busy
       }
     }
   }
 
-  setTimeout(runRoadHazardDetection, 180);
+  setTimeout(runRoadHazardDetection, 480);
 }
 
 /**
