@@ -114,42 +114,66 @@ export const CONTEXTUAL_QUIZ_BANK = {
       explanation: 'At 30 km/h stopping distance is roughly half of 50 km/h (~13 m vs ~27 m), dramatically increasing survival chances if a pedestrian steps onto the road unexpectedly.',
     },
   ],
+  POTHOLE: [
+    {
+      title: 'Pothole & Road Surface Hazard',
+      citation: 'Defensive Driving · IRC Road Safety Guidelines',
+      question: 'Why should you slow down smoothly before hitting a pothole instead of swerving suddenly?',
+      options: [
+        'Swerving abruptly risks hitting adjacent vehicles or two-wheelers; slowing early maintains steering control and protects suspension',
+        'Accelerating quickly jumps cleanly over deep potholes',
+        'Slamming the brake while inside the pothole locks the wheels safely',
+        'Potholes only affect heavy trucks and buses',
+      ],
+      correctIdx: 0,
+      explanation: 'Slow down before reaching the pothole and release hard braking right before impact so the suspension can absorb the shock safely without losing control or swerving into traffic.',
+    },
+  ],
 };
 
-// Predictable timed checkpoints per clip so even quieter stretches test license decision-making
+// Pure observation-only checkpoints (NEVER tell the driver the action/answer!)
 export const CLIP_CHECKPOINTS = {
-  bengaluru: [
-    { timeSec: 8, type: 'SIGN_ZONE', label: 'Dense Indian Traffic / Speed Zone' },
-    { timeSec: 22, type: 'PEDESTRIAN', label: 'Pedestrian / Mixed Crossing Ahead' },
-  ],
-  mumbai: [
-    { timeSec: 6, type: 'PEDESTRIAN', label: 'Busy Urban Crossing / Pedestrians' },
-    { timeSec: 18, type: 'TWO_WHEELER', label: 'Mixed Two-Wheeler & Auto Lane' },
-  ],
-  city_bridge: [
-    { timeSec: 7, type: 'TRAFFIC_LIGHT', label: 'Junction / Signal Approach' },
-    { timeSec: 18, type: 'VEHICLE', label: 'Bridge Merge / Lead Vehicle' },
+  city_dashcam_long: [
+    { timeSec: 10, type: 'TRAFFIC_LIGHT', label: 'Traffic signal ahead' },
+    { timeSec: 26, type: 'PEDESTRIAN', label: 'Pedestrian crossing ahead' },
+    { timeSec: 44, type: 'SIGN_ZONE', label: 'Caution zone ahead' },
   ],
   highway: [
-    { timeSec: 10, type: 'VEHICLE', label: 'Lead Vehicle Following Buffer' },
-    { timeSec: 26, type: 'SIGN_ZONE', label: 'Curve Speed Caution' },
-  ],
-  city: [
-    { timeSec: 8, type: 'VEHICLE', label: 'Lane Merge Hazard' },
-  ],
-  expressway: [
-    { timeSec: 9, type: 'SIGN_ZONE', label: 'Curved Expressway · Slow Down' },
-  ],
-  white_lane: [
-    { timeSec: 7, type: 'VEHICLE', label: 'Preceding Vehicle Gap Check' },
-  ],
-  shaded_road: [
-    { timeSec: 8, type: 'SIGN_ZONE', label: 'Low-Contrast Shaded Curve' },
+    { timeSec: 10, type: 'VEHICLE', label: 'Vehicle close ahead' },
+    { timeSec: 25, type: 'SIGN_ZONE', label: 'Sharp turn ahead' },
+    { timeSec: 40, type: 'VEHICLE', label: 'Merging traffic ahead' },
   ],
   mountain_pass: [
-    { timeSec: 9, type: 'SIGN_ZONE', label: 'Blind Curve & Steep Gradient' },
+    { timeSec: 10, type: 'SIGN_ZONE', label: 'Blind sharp turn ahead' },
+    { timeSec: 26, type: 'VEHICLE', label: 'Oncoming curve traffic ahead' },
+    { timeSec: 39, type: 'SIGN_ZONE', label: 'Steep bend ahead' },
+  ],
+  city: [
+    { timeSec: 9, type: 'VEHICLE', label: 'Lane merge ahead' },
+    { timeSec: 20, type: 'SIGN_ZONE', label: 'Sharp curve ahead' },
+  ],
+  city_bridge: [
+    { timeSec: 6, type: 'TRAFFIC_LIGHT', label: 'Junction signal ahead' },
+    { timeSec: 13, type: 'VEHICLE', label: 'Bridge merge ahead' },
+  ],
+  shaded_road: [
+    { timeSec: 7, type: 'SIGN_ZONE', label: 'Shaded curve ahead' },
+  ],
+  pothole_road: [
+    { timeSec: 5, type: 'POTHOLE', label: 'Potholes ahead' },
+    { timeSec: 11, type: 'POTHOLE', label: 'Damaged road surface ahead' },
+  ],
+  traffic_lights: [
+    { timeSec: 4, type: 'TRAFFIC_LIGHT', label: 'Traffic signal ahead' },
   ],
 };
+
+const MISSED_HAZARD_REASONS = [
+  'I was distracted or not scanning far enough ahead on the road',
+  'I did not recognize the road sign, signal, or hazard in time',
+  'My speed was too high to react and brake comfortably',
+  'I assumed it was safe to keep moving without braking',
+];
 
 const REACTION_WINDOW_MS = 3800;
 const AUTO_DETECT_COOLDOWN_MS = 10000;
@@ -166,11 +190,13 @@ let lastOutcome = null; // { reactedInTime, reactionMs, label, type }
 let onPauseVideo = null;
 let onResumeVideo = null;
 let onScoreEvent = null;
+let onHazardMissedPenalty = null;
 
 export function initVideoTestEngine(callbacks = {}) {
   onPauseVideo = callbacks.onPauseVideo || null;
   onResumeVideo = callbacks.onResumeVideo || null;
   onScoreEvent = callbacks.onScoreEvent || null;
+  onHazardMissedPenalty = callbacks.onHazardMissedPenalty || null;
   bindQuizEvents();
 }
 
@@ -249,35 +275,35 @@ export function tickVideoTest({ videoTimeSec, detections, brakePressed, isVideoP
   // Respect cooldown between scenarios so playback feels natural
   if (isVideoPaused || now - lastChallengeEndTime < AUTO_DETECT_COOLDOWN_MS) return;
 
-  // 2. Check live COCO-SSD detections for close real hazards (works on ANY Indian or uploaded video!)
+  // 2. Check live COCO-SSD detections (observation ONLY — never tell the driver what key to press!)
   if (detections && detections.length > 0) {
     const closest = detections[0];
     if (closest.name === 'PERSON' && closest.distanceM <= 32) {
-      triggerChallenge('PEDESTRIAN', `Pedestrian Detected (${closest.distanceM}m) — Stop Now`, 'AI');
+      triggerChallenge('PEDESTRIAN', `Pedestrian ahead (${closest.distanceM}m)`, 'AI');
       return;
     }
     if (closest.name === 'STOP SIGN' && closest.distanceM <= 40) {
-      triggerChallenge('STOP_SIGN', `STOP Sign Ahead (${closest.distanceM}m) — Halt Behind Line`, 'AI');
+      triggerChallenge('STOP_SIGN', `Stop sign ahead (${closest.distanceM}m)`, 'AI');
       return;
     }
     if (closest.name === 'TRAFFIC LIGHT' && closest.distanceM <= 42) {
-      triggerChallenge('TRAFFIC_LIGHT', `Traffic Signal Ahead (${closest.distanceM}m) — Prepare to Stop`, 'AI');
+      triggerChallenge('TRAFFIC_LIGHT', `Traffic signal ahead (${closest.distanceM}m)`, 'AI');
       return;
     }
     if ((closest.name === 'BICYCLE' || closest.name === 'MOTORCYCLE') && closest.distanceM <= 26) {
-      triggerChallenge('TWO_WHEELER', `Two-Wheeler Close Ahead (${closest.distanceM}m) — Slow/Stop`, 'AI');
+      triggerChallenge('TWO_WHEELER', `Two-wheeler ahead (${closest.distanceM}m)`, 'AI');
       return;
     }
   }
 
-  // 3. Check predictable timed checkpoints for built-in clips
+  // 3. Check predictable timed checkpoints for built-in clips (condition only!)
   const list = CLIP_CHECKPOINTS[activeClipId];
   if (list) {
     for (const cp of list) {
       const key = `${activeClipId}_${cp.timeSec}`;
       if (!triggeredTimedKeys.has(key) && Math.abs(videoTimeSec - cp.timeSec) < 0.6) {
         triggeredTimedKeys.add(key);
-        triggerChallenge(cp.type, `${cp.label} — Press [Space] or [S] to Stop`, 'CHECKPOINT');
+        triggerChallenge(cp.type, cp.label, 'CHECKPOINT');
         return;
       }
     }
@@ -309,13 +335,19 @@ function finishChallenge(reactedInTime, reactionMs) {
 
   // Pause the real dashcam video immediately & redirect to reasoning quiz
   if (onPauseVideo) onPauseVideo();
+
+  // Deduct marks IMMEDIATELY when a hazard is missed (don't wait for quiz click!)
+  if (!reactedInTime && onHazardMissedPenalty) {
+    onHazardMissedPenalty(lastOutcome);
+  }
+
   openContextualQuiz(lastOutcome);
 }
 
 function openContextualQuiz(outcome) {
   const bank = CONTEXTUAL_QUIZ_BANK[outcome.type] || CONTEXTUAL_QUIZ_BANK.VEHICLE;
   const q = bank[Math.floor(Math.random() * bank.length)];
-  activeQuizItem = { ...q, answered: false, outcome };
+  const isBraked = Boolean(outcome.reactedInTime);
 
   const modal = document.getElementById('reaction-quiz-modal');
   if (!modal) return;
@@ -330,22 +362,48 @@ function openContextualQuiz(outcome) {
   const expText = document.getElementById('rq-explanation-text');
   const contBtn = document.getElementById('btn-rq-continue');
 
+  const displayOptions = isBraked ? q.options : MISSED_HAZARD_REASONS;
+  const displayQuestion = isBraked
+    ? q.question
+    : `There was a hazard here (${outcome.label}) and you did NOT brake. Why did you not notice this?`;
+
+  activeQuizItem = {
+    ...q,
+    isBraked,
+    options: displayOptions,
+    correctIdx: isBraked ? q.correctIdx : -1, // Missed hazard logs reflection + always shows coaching explanation
+    answered: false,
+    outcome,
+  };
+
   if (badge) {
-    badge.className = `rq-verdict-badge ${outcome.reactedInTime ? 'pass' : 'fail'}`;
-    badge.textContent = outcome.reactedInTime
-      ? `Stopped in ${outcome.reactionMs} ms`
-      : 'Missed Stop — Hazard Passed';
+    badge.className = `rq-verdict-badge ${isBraked ? 'pass' : 'fail'}`;
+    badge.textContent = isBraked
+      ? `Braked in ${outcome.reactionMs} ms`
+      : 'Hazard Missed · -15 marks deducted';
   }
-  if (sub) sub.textContent = `${outcome.label} · Reasoning Check`;
-  if (title) title.textContent = q.title;
-  if (qText) qText.textContent = q.question;
+  if (sub) {
+    sub.textContent = isBraked
+      ? `${outcome.label} · Driver Justification`
+      : `${outcome.label} · Missed Hazard Review`;
+  }
+  if (title) {
+    title.textContent = isBraked
+      ? 'Why did you brake here?'
+      : 'There was a hazard here — why did you not notice this?';
+  }
+  if (qText) qText.textContent = displayQuestion;
   if (citation) citation.textContent = q.citation;
   if (expBox) expBox.style.display = 'none';
-  if (expText) expText.textContent = q.explanation;
+  if (expText) {
+    expText.textContent = isBraked
+      ? q.explanation
+      : `Required action: Brake immediately for "${outcome.label}". ${q.explanation}`;
+  }
   if (contBtn) contBtn.disabled = true;
 
   if (optsEl) {
-    optsEl.innerHTML = q.options.map((opt, idx) => `
+    optsEl.innerHTML = displayOptions.map((opt, idx) => `
       <button class="rq-option-btn" data-opt-idx="${idx}">
         <span class="rq-opt-key">${String.fromCharCode(65 + idx)}</span>
         <span>${opt}</span>
@@ -364,13 +422,18 @@ function handleQuizAnswer(selectedIdx) {
   if (!activeQuizItem || activeQuizItem.answered) return;
   activeQuizItem.answered = true;
 
-  const isCorrect = selectedIdx === activeQuizItem.correctIdx;
+  const isBraked = activeQuizItem.isBraked;
+  const isCorrect = isBraked && selectedIdx === activeQuizItem.correctIdx;
   const optsEl = document.getElementById('rq-options-list');
   if (optsEl) {
     optsEl.querySelectorAll('.rq-option-btn').forEach((btn, idx) => {
       btn.disabled = true;
-      if (idx === activeQuizItem.correctIdx) btn.classList.add('correct');
-      else if (idx === selectedIdx && !isCorrect) btn.classList.add('wrong');
+      if (isBraked) {
+        if (idx === activeQuizItem.correctIdx) btn.classList.add('correct');
+        else if (idx === selectedIdx && !isCorrect) btn.classList.add('wrong');
+      } else if (idx === selectedIdx) {
+        btn.classList.add('wrong');
+      }
     });
   }
 

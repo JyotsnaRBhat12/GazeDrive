@@ -35,6 +35,8 @@ import {
   setVideoPlaybackRate,
   syncVideoWithDriving,
   resetVideoDrivingState,
+  getCarsPassedCount,
+  resetCarsPassedCount,
 } from './dashcamVideo.js';
 import {
   setLicenseTestEnabled,
@@ -81,7 +83,63 @@ export function init() {
   const body = document.body;
 
   body.innerHTML = `
-    <div id="gazedrive-app" class="gazedrive-theme">
+    <!-- PURE FULL-SCREEN LANDING PAGE (Only this is visible on entry!) -->
+    <div id="landing-page" class="landing-page">
+      <div class="landing-container">
+        <div class="landing-brand">
+          <div class="welcome-mark">
+            <svg viewBox="0 0 32 32" width="24" height="24">
+              <ellipse cx="16" cy="16" rx="13" ry="8.5" fill="none" stroke="#14b8a6" stroke-width="2.2"/>
+              <circle cx="16" cy="16" r="4.5" fill="#14b8a6"/>
+              <circle cx="16" cy="16" r="2" fill="#090b0f"/>
+            </svg>
+          </div>
+          <div>
+            <h1 class="landing-title">GazeDrive AI</h1>
+            <p class="landing-subtitle">Driving License Hazard Perception &amp; Eye-Tracking Assessment</p>
+          </div>
+        </div>
+
+        <div class="landing-grid">
+          <section class="landing-panel">
+            <h2 class="landing-section-title">Instructions</h2>
+            <ol class="landing-steps">
+              <li><strong>Keep your face visible:</strong> Allow webcam access so MediaPipe Iris can monitor eye openness, drowsiness, and road gaze. Closing or hiding your eyes automatically pauses the test.</li>
+              <li><strong>Stay focused on the front dashcam road view:</strong> Watch carefully for traffic lights, road signs, potholes, pedestrians, zebra crossings, and braking vehicles.</li>
+              <li><strong>React to hazards immediately:</strong> Press <kbd>Space</kbd> or <kbd>S</kbd> when a hazard warning banner appears. The video pauses and asks <em>why</em> you stopped (IRC:67 / MVA 2019).</li>
+              <li><strong>Complete the test &amp; Viva:</strong> Answer the contextual quiz questions and Traffic Rules Viva. A score of <strong>75% or above</strong> qualifies.</li>
+            </ol>
+            <div class="landing-note">
+              Tip: You can also upload any custom front-dashcam clip (<code>.mp4</code> / <code>.webm</code>) for school zone boards or zebra crossings directly on the test page.
+            </div>
+          </section>
+
+          <section class="landing-panel">
+            <h2 class="landing-section-title">Keyboard Shortcuts</h2>
+            <div class="landing-keys">
+              <div class="lk-row"><span><kbd>W</kbd> <kbd>↑</kbd></span><span>Accelerate</span></div>
+              <div class="lk-row"><span><kbd>S</kbd> <kbd>↓</kbd></span><span>Brake / Slow down</span></div>
+              <div class="lk-row"><span><kbd>Space</kbd></span><span>Emergency stop / React</span></div>
+              <div class="lk-row"><span><kbd>A</kbd> <kbd>←</kbd> / <kbd>D</kbd> <kbd>→</kbd></span><span>Steer left / right</span></div>
+              <div class="lk-row"><span><kbd>E</kbd> / <kbd>Q</kbd></span><span>Upshift / Downshift</span></div>
+              <div class="lk-row"><span><kbd>B</kbd></span><span>Toggle seatbelt</span></div>
+              <div class="lk-row"><span><kbd>V</kbd></span><span>Cockpit / Chase camera</span></div>
+              <div class="lk-row"><span><kbd>M</kbd></span><span>Voice alerts on / off</span></div>
+              <div class="lk-row"><span><kbd>C</kbd></span><span>Resume after eye pause</span></div>
+              <div class="lk-row"><span><kbd>R</kbd></span><span>Reset vehicle</span></div>
+              <div class="lk-row"><span><kbd>X</kbd></span><span>Export CSV / JSON</span></div>
+            </div>
+          </section>
+        </div>
+
+        <div class="landing-actions">
+          <span class="landing-badge">Left-Hand Traffic · IRC:67 / MVA 2019</span>
+          <button id="btn-landing-proceed" class="landing-proceed-btn">Yes, I understand and proceed →</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="gazedrive-app" class="gazedrive-theme clean-exam-mode" style="display: none;">
       <!-- =========================================================================
            TOP MASTER HEADER
            ========================================================================= -->
@@ -196,6 +254,7 @@ export function init() {
             <span id="hdr-system-status-text">System Active</span>
           </div>
           <div id="hdr-live-clock" class="hdr-datetime">Apr 26, 2026 04:32 PM</div>
+          <button id="btn-hdr-guide" class="hdr-guide-btn" title="Open User Manual & Controls">Guide</button>
           <button id="btn-hdr-settings" class="hdr-icon-btn" title="Simulation Settings">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
           </button>
@@ -219,6 +278,7 @@ export function init() {
             <button class="nav-btn" data-tab="hazards"><span class="nav-glyph">◦</span> Hazard Log</button>
             <button class="nav-btn" data-tab="mamba"><span class="nav-glyph">◦</span> Vision Mamba</button>
             <button class="nav-btn" data-tab="analytics"><span class="nav-glyph">◦</span> Scorecard</button>
+            <button class="nav-btn" data-tab="guide"><span class="nav-glyph">◦</span> User Manual</button>
             <button class="nav-btn" data-tab="settings"><span class="nav-glyph">◦</span> Settings</button>
           </nav>
 
@@ -322,11 +382,29 @@ export function init() {
                 <div class="dashcam-drop-hint">Drop any real .mp4 / .webm dashcam video here</div>
               </div>
 
-              <!-- Real Dashcam Video Reaction Window Banner -->
+              <!-- Inline 9-Point Gaze Calibration Overlay (matches EXACT video box dimensions!) -->
+              <div id="inline-calib-overlay" class="inline-calib-overlay" style="display: none;">
+                <div class="inline-calib-top">
+                  <div>
+                    <div class="inline-calib-title">9-Point Gaze Calibration</div>
+                    <div class="inline-calib-sub">Look directly at the glowing dot, then click it or press <kbd>Space</kbd></div>
+                  </div>
+                  <div class="inline-calib-right">
+                    <span id="inline-calib-step" class="inline-calib-step">Point 1 / 9</span>
+                    <button id="btn-inline-calib-skip" class="inline-calib-skip">Skip</button>
+                  </div>
+                </div>
+                <div id="inline-calib-stage" class="inline-calib-stage"></div>
+                <div class="inline-calib-bottom">
+                  <span id="inline-calib-hint">Keep your head steady and face the webcam</span>
+                </div>
+              </div>
+
+              <!-- Real Dashcam Video Reaction Window Banner (observation only, no answer hint) -->
               <div id="video-reaction-banner" class="video-reaction-banner" style="display: none;">
                 <div class="vr-banner-top">
                   <span class="vr-dot"></span>
-                  <span id="vr-banner-text">Hazard Ahead — Press [Space] or [S] to Stop</span>
+                  <span id="vr-banner-text">Road hazard ahead</span>
                 </div>
                 <div class="vr-banner-track"><div id="vr-banner-bar" class="vr-banner-bar"></div></div>
               </div>
@@ -336,19 +414,18 @@ export function init() {
                 <button id="btn-vid-prev" class="dc-ctrl-btn" title="Previous real dashcam video">◀</button>
                 <button id="btn-vid-playpause" class="dc-ctrl-btn">⏸</button>
                 <button id="btn-vid-next" class="dc-ctrl-btn" title="Next real dashcam video">▶</button>
-                <span id="dc-clip-counter" class="dc-clip-counter">1/9</span>
+                <span id="dc-clip-counter" class="dc-clip-counter">1/8</span>
                 <div class="dc-clip-strip">
-                  <button class="dc-clip-btn active" data-clip-idx="0">Bengaluru</button>
-                  <button class="dc-clip-btn" data-clip-idx="1">Mumbai</button>
-                  <button class="dc-clip-btn" data-clip-idx="2">Bridge</button>
-                  <button class="dc-clip-btn" data-clip-idx="3">Highway</button>
-                  <button class="dc-clip-btn" data-clip-idx="4">Yellow</button>
-                  <button class="dc-clip-btn" data-clip-idx="5">Express</button>
-                  <button class="dc-clip-btn" data-clip-idx="6">White</button>
-                  <button class="dc-clip-btn" data-clip-idx="7">Shaded</button>
-                  <button class="dc-clip-btn" data-clip-idx="8">Mountain</button>
+                  <button class="dc-clip-btn active" data-clip-idx="0">City Long</button>
+                  <button class="dc-clip-btn" data-clip-idx="1">Highway 50s</button>
+                  <button class="dc-clip-btn" data-clip-idx="2">Mountain 48s</button>
+                  <button class="dc-clip-btn" data-clip-idx="3">City Hwy</button>
+                  <button class="dc-clip-btn" data-clip-idx="4">Junction</button>
+                  <button class="dc-clip-btn" data-clip-idx="5">Shaded</button>
+                  <button class="dc-clip-btn" data-clip-idx="6">Potholes</button>
+                  <button class="dc-clip-btn" data-clip-idx="7">Lights</button>
                 </div>
-                <span id="dashcam-file-name" class="dc-file-name" style="display:none;">Bengaluru</span>
+                <span id="dashcam-file-name" class="dc-file-name" style="display:none;">City Long</span>
                 <button id="btn-vid-test-toggle" class="dc-ctrl-btn dc-test-active" title="Toggle auto stop-and-quiz license test">Test ON</button>
                 <button id="btn-vid-trigger-quiz" class="dc-ctrl-btn" title="Trigger a crossing stop-and-quiz check now">Quiz</button>
                 <span id="dc-test-stats" class="dc-test-stats">Test 0/0</span>
@@ -514,8 +591,54 @@ export function init() {
           </div>
         </main>
 
-        <!-- 3. RIGHT SIDEBAR: HAZARDS + VEHICLE DYNAMICS + RECENT EVENTS -->
+        <!-- 3. RIGHT SIDEBAR: LIVE EYES + COMPACT STATS (clean exam mode) -->
         <aside class="app-right-sidebar">
+          <!-- CLEAN EXAM SLOT: Live Eyes Camera + Compact Stats right below -->
+          <section class="exam-eyes-panel" id="exam-eyes-panel">
+            <div class="card-view-header">
+              <div class="view-title-tag"><span>Live Eyes</span></div>
+              <div class="view-live-badge"><span class="live-dot"></span> LIVE</div>
+            </div>
+            <div id="exam-eyes-mount" class="exam-eyes-mount"></div>
+          </section>
+
+          <section class="exam-stats-panel" id="exam-stats-panel">
+            <div class="card-view-header">
+              <div class="view-title-tag"><span>Live Stats</span></div>
+              <span id="stat-time" class="header-meta-sub">00:00</span>
+            </div>
+            <div class="exam-stats-grid">
+              <div class="es-tile">
+                <span class="es-label">Speed</span>
+                <span class="es-val"><strong id="stat-speed">0</strong> <small>km/h</small></span>
+              </div>
+              <div class="es-tile">
+                <span class="es-label">Gear</span>
+                <span class="es-val"><strong id="stat-gear">1</strong></span>
+              </div>
+              <div class="es-tile">
+                <span class="es-label">Cars Passed</span>
+                <span class="es-val"><strong id="stat-cars-passed">0</strong></span>
+              </div>
+              <div class="es-tile">
+                <span class="es-label">Hits / Errors</span>
+                <span class="es-val danger"><strong id="stat-hits">0</strong></span>
+              </div>
+              <div class="es-tile">
+                <span class="es-label">Score</span>
+                <span class="es-val accent"><strong id="stat-score">100</strong> <small>/100</small></span>
+              </div>
+              <div class="es-tile">
+                <span class="es-label">Eyes Open</span>
+                <span class="es-val"><strong id="stat-eyes-pct">100%</strong></span>
+              </div>
+              <div class="es-tile wide">
+                <span class="es-label">Gaze Focus</span>
+                <span class="es-val" id="stat-gaze">Road Ahead</span>
+              </div>
+            </div>
+          </section>
+
           <!-- 1. HAZARD DETECTION -->
           <section class="side-card hazard-detection-card">
             <div class="side-card-header">
@@ -757,6 +880,99 @@ export function init() {
           <button id="btn-save-report" class="footer-btn btn-save">Export Report</button>
         </div>
       </footer>
+
+      <!-- WELCOME & USER MANUAL MODAL (Shown on Entry) -->
+      <div id="welcome-manual-modal" class="welcome-backdrop">
+        <div class="welcome-card">
+          <div class="welcome-header">
+            <div class="welcome-brand-row">
+              <div class="welcome-mark">
+                <svg viewBox="0 0 32 32" width="24" height="24">
+                  <ellipse cx="16" cy="16" rx="13" ry="8.5" fill="none" stroke="#14b8a6" stroke-width="2.2"/>
+                  <circle cx="16" cy="16" r="4.5" fill="#14b8a6"/>
+                  <circle cx="16" cy="16" r="2" fill="#090b0f"/>
+                </svg>
+              </div>
+              <div>
+                <h2 class="welcome-title">GazeDrive AI — Driving License Assessment Manual</h2>
+                <p class="welcome-subtitle">Driver attention monitoring, hazard perception &amp; traffic rule evaluation · IRC:67 / MVA 2019</p>
+              </div>
+            </div>
+            <button id="btn-welcome-close-x" class="debug-close-btn" title="Close manual">✕</button>
+          </div>
+
+          <div class="welcome-body">
+            <!-- Section 1: Modes -->
+            <div class="welcome-modes-row">
+              <div class="wm-mode-card">
+                <div class="wm-mode-tag">DEFAULT</div>
+                <div class="wm-mode-name">3D Simulation</div>
+                <div class="wm-mode-desc">Full free steering, braking, gears, red lights, and independent moving traffic with GLB vehicles.</div>
+              </div>
+              <div class="wm-mode-card">
+                <div class="wm-mode-tag">9 CLIPS</div>
+                <div class="wm-mode-name">Real Video Test</div>
+                <div class="wm-mode-desc">Real Bengaluru, Mumbai &amp; highway footage with AI detection and automatic stop-and-quiz checkpoints.</div>
+              </div>
+              <div class="wm-mode-card">
+                <div class="wm-mode-tag">OPTIONAL</div>
+                <div class="wm-mode-name">CARLA Live Bridge</div>
+                <div class="wm-mode-desc">Connects to Unreal Engine on a dedicated GPU PC via <code>carla_bridge.py</code> for photorealistic steering.</div>
+              </div>
+            </div>
+
+            <!-- Section 2: Controls + How it Works -->
+            <div class="welcome-split-grid">
+              <div class="welcome-panel">
+                <div class="wm-section-title">Keyboard Controls</div>
+                <div class="wm-keys-grid">
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>W</kbd> <kbd>↑</kbd></span><span>Accelerate</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>S</kbd> <kbd>↓</kbd></span><span>Brake / Slow Down</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>A</kbd> <kbd>←</kbd></span><span>Steer Left</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>D</kbd> <kbd>→</kbd></span><span>Steer Right</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>Space</kbd></span><span>Emergency Stop</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>E</kbd> / <kbd>Q</kbd></span><span>Upshift / Downshift</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>B</kbd></span><span>Toggle Seatbelt</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>V</kbd></span><span>Cockpit / Chase View</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>M</kbd></span><span>Mute / Unmute Voice</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>C</kbd></span><span>Resume After Eye Pause</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>R</kbd></span><span>Reset Vehicle</span></div>
+                  <div class="wm-key-row"><span class="wm-keys"><kbd>X</kbd></span><span>Export CSV / JSON</span></div>
+                </div>
+              </div>
+
+              <div class="welcome-panel">
+                <div class="wm-section-title">Assessment Instructions &amp; Rules</div>
+                <ol class="wm-steps-list">
+                  <li><strong>Enable Webcam &amp; Face Forward:</strong> MediaPipe Iris tracks eyes, blink rate, EAR, PERCLOS, and head pose. Closing or hiding your eyes automatically pauses the test.</li>
+                  <li><strong>Follow Left-Hand Traffic (India):</strong> Stay in the <strong>left lane</strong>, keep seatbelt fastened, obey speed limits (30 km/h in school zones), and stop before solid white lines on red lights.</li>
+                  <li><strong>Stop &amp; Quiz (Real Video Mode):</strong> When a pedestrian, sign, or crossing banner counts down, press <kbd>Space</kbd> or <kbd>S</kbd>. The video pauses and asks <em>why</em> you stopped with official MVA 2019 citations.</li>
+                  <li><strong>Scorecard &amp; Viva Pass Mark:</strong> Complete the 30-question Traffic Rules Viva and click <strong>End Test</strong>. A combined score of <strong>75% or higher</strong> qualifies.</li>
+                </ol>
+                <div class="wm-stack-strip">
+                  <span class="wm-chip">MediaPipe Iris (478 pts)</span>
+                  <span class="wm-chip">COCO-SSD</span>
+                  <span class="wm-chip">Vim-SS2D</span>
+                  <span class="wm-chip">Three.js + GLB</span>
+                  <span class="wm-chip">Web Serial ESP32</span>
+                  <span class="wm-chip">Web Speech API</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="welcome-footer">
+            <label class="wm-checkbox-label">
+              <input type="checkbox" id="chk-welcome-dont-show" />
+              <span>Don't show automatically next time</span>
+            </label>
+            <div class="wm-footer-actions">
+              <button id="btn-welcome-viva" class="fc-btn">Open Traffic Rules Viva</button>
+              <button id="btn-welcome-start" class="welcome-start-btn">Start Driving Test →</button>
+            </div>
+          </div>
+        </div>
+      </div>
 
       <!-- CONTEXTUAL DRIVING LICENSE REACTION QUIZ MODAL -->
       <div id="reaction-quiz-modal" class="gazedrive-modal-backdrop">
@@ -1211,12 +1427,29 @@ export function init() {
         description: `Drifted toward ${side.toLowerCase()} shoulder at ${Math.round(spd)} km/h`,
       });
     },
+    onHazardMissedPenalty: (outcome) => {
+      if (ruleEngine.recordViolation) {
+        ruleEngine.recordViolation('HAZARD_MISSED', {
+          title: 'Hazard Missed (No Brake)',
+          penaltyPoints: 15,
+          description: `Did not brake for ${outcome.label}. -15 marks deducted.`,
+        });
+      }
+      logRecentEvent('·', `Missed ${outcome.label} (-15 marks)`, 'High');
+    },
     onQuizScoreEvent: (res) => {
-      const tag = res.quizCorrect ? 'Quiz Correct' : 'Quiz Wrong';
-      const react = res.reactedInTime ? `Stopped ${res.reactionMs} ms` : 'Missed stop';
+      const tag = res.reactedInTime
+        ? (res.quizCorrect ? 'Correct Justification' : 'Wrong Justification (-5 marks)')
+        : 'Reflection Logged';
+      const react = res.reactedInTime ? `Braked ${res.reactionMs} ms` : 'Missed (-15)';
       logRecentEvent('·', `${res.title} · ${react} · ${tag}`, res.quizCorrect && res.reactedInTime ? 'Info' : 'High');
-      if (!res.reactedInTime && ruleEngine.recordViolation) {
-        ruleEngine.recordViolation('ZEBRA_YIELD_FAILED', { description: `${res.title}: failed to brake in time.` });
+      // If student braked in time BUT gave wrong reason why, deduct 5 marks
+      if (res.reactedInTime && !res.quizCorrect && ruleEngine.recordViolation) {
+        ruleEngine.recordViolation('WRONG_REASONING', {
+          title: 'Incorrect Hazard Reasoning',
+          penaltyPoints: 5,
+          description: `Wrong justification for braking at ${res.title}. -5 marks deducted.`,
+        });
       }
     },
   });
@@ -1237,9 +1470,151 @@ export function init() {
  * Binds UI Event Listeners for controls, navigation, and modals.
  */
 function bindEvents() {
+  // Mount the live Driver Camera (eyes + MediaPipe overlay) directly into the Right Sidebar clean slot!
+  const cabinStage = document.querySelector('.cabin-view-stage');
+  const eyesMount = document.getElementById('exam-eyes-mount');
+  if (cabinStage && eyesMount) {
+    eyesMount.appendChild(cabinStage);
+  }
+
+  // Landing Page -> Test Page transition
+  const landingEl = document.getElementById('landing-page');
+  const appEl = document.getElementById('gazedrive-app');
+  const btnProceed = document.getElementById('btn-landing-proceed');
+  const showLanding = () => {
+    if (landingEl) landingEl.style.display = 'flex';
+    if (appEl) appEl.style.display = 'none';
+  };
+  // Inline 9-Point Calibration directly inside the exact Road Video box
+  const inlineCalibOverlay = document.getElementById('inline-calib-overlay');
+  const inlineCalibStage = document.getElementById('inline-calib-stage');
+  const inlineCalibStep = document.getElementById('inline-calib-step');
+  const inlineCalibHint = document.getElementById('inline-calib-hint');
+  const btnInlineCalibSkip = document.getElementById('btn-inline-calib-skip');
+
+  const isInlineCalibActive = () => Boolean(inlineCalibOverlay && inlineCalibOverlay.style.display !== 'none');
+
+  const renderInlineCalibDots = () => {
+    if (!inlineCalibStage) return;
+    inlineCalibStage.innerHTML = '';
+    const idxNow = gazeCalibration.currentPointIndex;
+    gazeCalibration.points.forEach((pt, idx) => {
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = `inline-calib-dot ${idx === idxNow ? 'active' : ''} ${idx < idxNow ? 'done' : ''}`;
+      dot.style.left = `${pt.x * 100}%`;
+      dot.style.top = `${pt.y * 100}%`;
+      dot.title = `${pt.label} (${idx + 1}/9)`;
+      dot.innerHTML = `<span class="icd-ring"></span><span class="icd-core"></span>`;
+      if (idx === idxNow) {
+        dot.addEventListener('click', captureInlineCalibSample);
+      }
+      inlineCalibStage.appendChild(dot);
+    });
+    if (inlineCalibStep) {
+      inlineCalibStep.textContent = `Point ${Math.min(idxNow + 1, gazeCalibration.points.length)} / ${gazeCalibration.points.length}`;
+    }
+    if (inlineCalibHint) {
+      const cur = gazeCalibration.getCurrentPoint();
+      inlineCalibHint.textContent = cur ? `Look at ${cur.label} dot, then click it or press [Space]` : 'Finalizing calibration…';
+    }
+  };
+
+  const startInlineCalibration = () => {
+    gazeCalibration.startCalibration();
+    if (inlineCalibOverlay) inlineCalibOverlay.style.display = 'flex';
+    renderInlineCalibDots();
+  };
+
+  const finishInlineCalibration = (skipped = false) => {
+    if (inlineCalibOverlay) inlineCalibOverlay.style.display = 'none';
+    testStartTime = performance.now();
+    if (!skipped) {
+      const st = gazeCalibration.getStatus();
+      logRecentEvent('·', `9-Point Gaze Calibration complete (RMS ${st.rmsErrorPx} px)`, 'Info');
+      const lbl = document.getElementById('lbl-calibration-status');
+      if (lbl) lbl.textContent = `Calib (${st.rmsErrorPx}px)`;
+    }
+  };
+
+  const captureInlineCalibSample = () => {
+    if (!isInlineCalibActive()) return;
+    const d = getEmaGazeDeltas ? getEmaGazeDeltas() : { x: 0, y: 0 };
+    const done = gazeCalibration.recordSample(d.x, d.y);
+    if (done) {
+      finishInlineCalibration(false);
+    } else {
+      renderInlineCalibDots();
+    }
+  };
+
+  if (btnInlineCalibSkip) {
+    btnInlineCalibSkip.addEventListener('click', () => finishInlineCalibration(true));
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && isInlineCalibActive()) {
+      e.preventDefault();
+      e.stopPropagation();
+      captureInlineCalibSample();
+    }
+  }, true);
+
+  const enterTestPage = () => {
+    if (landingEl) landingEl.style.display = 'none';
+    if (appEl) appEl.style.display = 'flex';
+    testStartTime = performance.now();
+    // STRICT MANUAL CONTROL: start cleanly stopped at 0 km/h (no auto-cruise!)
+    car.setCruiseSpeedKmh(null);
+    car.setSpeedKmh(0);
+    loadBuiltinClip(0);
+    setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+      // Run 9-point gaze calibration INSIDE the exact video box right after Instructions!
+      startInlineCalibration();
+    }, 80);
+  };
+  if (btnProceed) btnProceed.addEventListener('click', enterTestPage);
+
   // Navigation Tabs (All wired to real views / modals!)
   const navBtns = document.querySelectorAll('.nav-btn');
   const appBody = document.querySelector('.app-body-layout');
+  const welcomeModal = document.getElementById('welcome-manual-modal');
+  const chkWelcomeHide = document.getElementById('chk-welcome-dont-show');
+  const openWelcome = () => {
+    showLanding();
+  };
+  const closeWelcome = () => {
+    enterTestPage();
+  };
+
+  // Do NOT pop the secondary modal over the full-screen landing page on initial load
+
+  const btnHdrGuide = document.getElementById('btn-hdr-guide');
+  if (btnHdrGuide) btnHdrGuide.addEventListener('click', openWelcome);
+  const btnWelcomeStart = document.getElementById('btn-welcome-start');
+  if (btnWelcomeStart) btnWelcomeStart.addEventListener('click', closeWelcome);
+  const btnWelcomeCloseX = document.getElementById('btn-welcome-close-x');
+  if (btnWelcomeCloseX) btnWelcomeCloseX.addEventListener('click', closeWelcome);
+  const btnWelcomeViva = document.getElementById('btn-welcome-viva');
+  if (btnWelcomeViva) {
+    btnWelcomeViva.addEventListener('click', () => {
+      closeWelcome();
+      const vm = document.getElementById('gemini-viva-modal');
+      if (vm) vm.classList.add('active');
+    });
+  }
+  if (welcomeModal) {
+    welcomeModal.addEventListener('click', (e) => {
+      if (e.target === welcomeModal) closeWelcome();
+    });
+  }
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && welcomeModal && welcomeModal.classList.contains('active')) {
+      closeWelcome();
+    }
+  });
+
   const settingsModal = document.getElementById('settings-modal');
   const openSettings = () => { if (settingsModal) settingsModal.classList.add('active'); };
   const closeSettings = () => { if (settingsModal) settingsModal.classList.remove('active'); };
@@ -1306,6 +1681,10 @@ function bindEvents() {
       if (tab === 'analytics') {
         activeScorecardTab = 'PRACTICAL';
         openModal();
+        return;
+      }
+      if (tab === 'guide') {
+        openWelcome();
         return;
       }
       if (tab === 'settings') {
@@ -1384,7 +1763,7 @@ function bindEvents() {
   const btnVidTriggerQuiz = document.getElementById('btn-vid-trigger-quiz');
   if (btnVidTriggerQuiz) {
     btnVidTriggerQuiz.addEventListener('click', () => {
-      triggerChallenge('PEDESTRIAN', 'Crossing Ahead — Press [Space] or [S] to Stop', 'MANUAL');
+      triggerChallenge('PEDESTRIAN', 'Pedestrian crossing ahead', 'MANUAL');
     });
   }
 
@@ -1419,8 +1798,8 @@ function bindEvents() {
       if (getRoadMode() === 'VIDEO') {
         setRoadMode('SIM');
       } else {
+        car.setCruiseSpeedKmh(null);
         loadBuiltinClip(0);
-        car.setSpeedKmh(54);
       }
     });
     dashcamFileInput.addEventListener('change', (e) => {
@@ -1697,9 +2076,7 @@ function bindEvents() {
   }
 
   const openCalibration = () => {
-    gazeCalibration.startCalibration();
-    renderCalibrationPoints();
-    if (calibModal) calibModal.classList.add('active');
+    startInlineCalibration();
   };
 
   const closeCalibration = () => {
@@ -2140,6 +2517,10 @@ function handleAIMetricsUpdate(metrics) {
   }
 
   // 1. Eyes Open & EAR
+  const statEyesEl = document.getElementById('stat-eyes-pct');
+  const statGazeEl = document.getElementById('stat-gaze');
+  if (statEyesEl) statEyesEl.textContent = `${metrics.eyesOpen}%`;
+  if (statGazeEl) statGazeEl.textContent = metrics.gazeFocus || 'Road Ahead';
   if (elEyesOpen) {
     const earVal = metrics.avgEar !== undefined ? metrics.avgEar.toFixed(2) : '0.32';
     elEyesOpen.textContent = `${metrics.eyesOpen}% · EAR ${earVal}`;
@@ -2230,12 +2611,32 @@ export function update(data) {
 
   const roundedSpeed = Math.round(speedKmh);
 
+  // Clean Exam Mode Right-Side Live Stats (Speed, Gear, Cars Passed, Hits, Score, Time)
+  const stSpeed = document.getElementById('stat-speed');
+  const stGear = document.getElementById('stat-gear');
+  const stCars = document.getElementById('stat-cars-passed');
+  const stHits = document.getElementById('stat-hits');
+  const stScore = document.getElementById('stat-score');
+  const stTime = document.getElementById('stat-time');
+  if (stSpeed && !isCarlaConnected()) stSpeed.textContent = roundedSpeed;
+  if (stGear && !isCarlaConnected()) stGear.textContent = currentGear || '1';
+  if (stCars) {
+    const passed = getRoadMode() === 'VIDEO' ? getCarsPassedCount() : Math.floor((distanceM || 0) / 35);
+    stCars.textContent = passed;
+  }
+  if (stHits && ruleEngine.getViolationCount) stHits.textContent = ruleEngine.getViolationCount();
+  if (stScore && ruleEngine.calculateDriverScore) stScore.textContent = ruleEngine.calculateDriverScore();
+  if (stTime) {
+    const elSec = Math.max(0, Math.floor((performance.now() - testStartTime - totalPausedDurationMs) / 1000));
+    stTime.textContent = `${String(Math.floor(elSec / 60)).padStart(2, '0')}:${String(elSec % 60).padStart(2, '0')}`;
+  }
+
   // Sync live driving speed, steering, throttle, brake & eye-pause directly to the real dashcam video
   if (getRoadMode() === 'VIDEO') {
     const inp = data.input || { steer: 0, throttle: 0, brake: 0, handbrake: 0 };
-    // Smooth automatic upshift when accelerating with W/↑ so speed isn't stuck at Gear 2 cap (52 km/h)
-    if (inp.throttle > 0.25 && speedKmh > 0) {
-      const gearMax = (CONFIG.GEARS[currentGear] && CONFIG.GEARS[currentGear].maxKmh) || 52;
+    // Smooth auto-upshift while accelerating with W/↑ so manual speed rises cleanly up to 120 km/h
+    if (inp.throttle > 0.15 && speedKmh > 0) {
+      const gearMax = (CONFIG.GEARS[currentGear] && CONFIG.GEARS[currentGear].maxKmh) || 28;
       if (speedKmh >= gearMax - 2 && currentGear !== '5' && currentGear !== 'R' && currentGear !== 'N') {
         car.shiftUp();
       }
@@ -2848,13 +3249,20 @@ export function handleGearShift(gear) {
 export function handleReset() {
   testStartTime = performance.now();
   resetVideoDrivingState();
+  resetCarsPassedCount();
   handleSeatbeltToggle(car.getSeatbeltStatus());
   const toast = document.getElementById('live-violation-toast');
   if (toast) toast.style.display = 'none';
 }
 
 export function isSimPlaying() {
-  return isPlaying && !isEyesCurrentlyPaused();
+  const lp = document.getElementById('landing-page');
+  const onLanding = Boolean(lp && lp.style.display !== 'none');
+  const wm = document.getElementById('welcome-manual-modal');
+  const welcomeOpen = Boolean(wm && wm.classList.contains('active'));
+  const ic = document.getElementById('inline-calib-overlay');
+  const calibOpen = Boolean(ic && ic.style.display !== 'none');
+  return isPlaying && !isEyesCurrentlyPaused() && !onLanding && !welcomeOpen && !calibOpen;
 }
 
 export function toggleDebug() {

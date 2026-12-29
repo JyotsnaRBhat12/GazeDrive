@@ -598,11 +598,11 @@ function classifyAttentionZone() {
  * Updates Screen Gaze mapping via 9-Point Calibration Matrix + Gaze Offset.
  */
 function updateScreenGazeMapping() {
-  const roadContainer = document.getElementById('canvas-container');
-  const roadW = roadContainer ? roadContainer.clientWidth : window.innerWidth;
-  const roadH = roadContainer ? roadContainer.clientHeight : window.innerHeight;
+  const stage = document.querySelector('.road-view-stage') || document.getElementById('canvas-container');
+  const roadW = stage ? Math.max(1, stage.clientWidth) : window.innerWidth;
+  const roadH = stage ? Math.max(1, stage.clientHeight) : window.innerHeight;
 
-  // Effective gaze offset combining iris displacement and head yaw/pitch
+  // Unified effective gaze vector (EXACT same vector returned by getEmaGazeDeltas for calibration!)
   const effectiveGazeX = emaGazeDeltaX + emaYawDeg / 100.0;
   const effectiveGazeY = emaGazeDeltaY - emaPitchDeg / 80.0;
 
@@ -1699,7 +1699,10 @@ export function drawGazeSparkline(canvasId) {
 }
 
 export function getEmaGazeDeltas() {
-  return { x: emaGazeDeltaX, y: emaGazeDeltaY };
+  return {
+    x: emaGazeDeltaX + emaYawDeg / 100.0,
+    y: emaGazeDeltaY - emaPitchDeg / 80.0,
+  };
 }
 
 /**

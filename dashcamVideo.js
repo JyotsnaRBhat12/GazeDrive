@@ -27,16 +27,28 @@ let lastAppliedRate = 1.0;
 let isVideoBuffering = false;
 
 export const BUILTIN_DASHCAM_CLIPS = [
-  { id: 'bengaluru', label: 'Bengaluru', url: '/videos/bengaluru_road.webm' },
-  { id: 'mumbai', label: 'Mumbai', url: '/videos/mumbai_street.webm' },
-  { id: 'city_bridge', label: 'City Bridge', url: '/videos/city_bridge.webm' },
-  { id: 'highway', label: 'Highway Day', url: '/videos/highway_day.mp4' },
-  { id: 'city', label: 'Yellow Lane', url: '/videos/city_highway.mp4' },
-  { id: 'expressway', label: 'Expressway', url: '/videos/expressway.mp4' },
-  { id: 'white_lane', label: 'White Lane', url: '/videos/white_lane.mp4' },
-  { id: 'shaded_road', label: 'Shaded Curve', url: '/videos/shaded_road.mp4' },
-  { id: 'mountain_pass', label: 'Mountain Pass', url: '/videos/mountain_pass.mp4' },
+  { id: 'city_dashcam_long', label: 'City Long', url: '/videos/city_dashcam_long.webm' },
+  { id: 'highway', label: 'Highway 50s', url: '/videos/highway_day.mp4' },
+  { id: 'mountain_pass', label: 'Mountain 48s', url: '/videos/mountain_pass.mp4' },
+  { id: 'city', label: 'City Hwy 27s', url: '/videos/city_highway.mp4' },
+  { id: 'city_bridge', label: 'Junction 19s', url: '/videos/city_bridge.webm' },
+  { id: 'shaded_road', label: 'Shaded 16s', url: '/videos/shaded_road.mp4' },
+  { id: 'pothole_road', label: 'Potholes 15s', url: '/videos/pothole_road.mp4' },
+  { id: 'traffic_lights', label: 'Lights 10s', url: '/videos/traffic_lights.mp4' },
 ];
+
+let carsPassedCount = 0;
+let lastVehicleDetectCount = 0;
+let lastCarsPassedIncTime = 0;
+
+export function getCarsPassedCount() {
+  return carsPassedCount;
+}
+
+export function resetCarsPassedCount() {
+  carsPassedCount = 0;
+  lastVehicleDetectCount = 0;
+}
 
 let videoEl = null;
 let overlayCanvas = null;
@@ -98,11 +110,12 @@ export function initDashcamVideo(callbacks = {}) {
       if (videoEl && !videoEl.paused) videoEl.pause();
     },
     onResumeVideo: () => {
-      if (videoEl && activeMode === 'VIDEO' && !isUserPaused && !isEyePaused) {
+      if (videoEl && activeMode === 'VIDEO' && !isUserPaused && !isEyePaused && videoSpeedKmh >= 1.5) {
         videoEl.play().catch(() => {});
       }
     },
     onScoreEvent: callbacks.onQuizScoreEvent || null,
+    onHazardMissedPenalty: callbacks.onHazardMissedPenalty || null,
   });
 
   // Start in Interactive 3D Sim (real .glb vehicles + full steering/turning control)
@@ -135,16 +148,14 @@ export function loadBuiltinClip(index = 0) {
   videoEl.playbackRate = 1.0;
   videoEl.oncanplay = () => {
     isVideoBuffering = false;
-    if (!isUserPaused && !isEyePaused && activeMode === 'VIDEO') {
+    // Stay paused at 0 km/h until the driver actually presses W / ↑ (strict manual control!)
+    if (!isUserPaused && !isEyePaused && activeMode === 'VIDEO' && videoSpeedKmh >= 1.5) {
       videoEl.play().catch(() => {});
     }
   };
   videoEl.onwaiting = () => { isVideoBuffering = true; };
   videoEl.onplaying = () => { isVideoBuffering = false; };
   videoEl.load();
-  videoEl.play().catch((err) => {
-    console.warn('[DashcamVideo] Autoplay blocked, retrying muted:', err);
-  });
 
   // Update active clip buttons & counter badge
   document.querySelectorAll('.dc-clip-btn').forEach((btn) => {
@@ -227,7 +238,7 @@ export function setRoadMode(mode, label = '') {
       modeBtn.textContent = '3D Sim';
       modeBtn.classList.add('active');
     }
-    if (videoEl && !isUserPaused && !isEyePaused) {
+    if (videoEl && !isUserPaused && !isEyePaused && videoSpeedKmh >= 1.5) {
       videoEl.play().catch(() => {});
     }
     startVideoLoop();
@@ -418,6 +429,15 @@ function startVideoLoop() {
           };
         }).sort((a, b) => a.distanceM - b.distanceM);
 
+  // Track vehicles passing the front dashcam (count rises cleanly as detected vehicles clear frame)
+        const vehNow = mapped.filter((m) => m.type === 'VEHICLE').length;
+        const nowPass = performance.now();
+        if (vehNow < lastVehicleDetectCount && lastVehicleDetectCount > 0 && nowPass - lastCarsPassedIncTime > 1200) {
+          carsPassedCount += Math.max(1, lastVehicleDetectCount - vehNow);
+          lastCarsPassedIncTime = nowPass;
+        }
+        lastVehicleDetectCount = vehNow;
+
         if (mapped.length > 0) {
           visionMamba.computeMambaCrossFusion(
             mapped[0].screenX,
@@ -471,26 +491,25 @@ function drawVideoAdasOverlay(w, h) {
   if (!overlayCtx || !videoEl) return;
   overlayCtx.clearRect(0, 0, w, h);
 
-  // Clean subtle corner Vim-SS2D status pill
+  // Clean subtle corner status pill (shows clear manual prompt when stopped at 0 km/h)
   overlayCtx.save();
-  overlayCtx.fillStyle = 'rgba(7, 11, 18, 0.65)';
-  overlayCtx.strokeStyle = 'rgba(0, 210, 180, 0.35)';
+  const isStoppedHint = !isVideoBuffering && videoSpeedKmh < 1.5;
+  const pillText = isVideoBuffering
+    ? 'Loading clip…'
+    : (isStoppedHint ? 'Stopped · Hold [W / ↑] to drive' : (cocoDetector ? 'ADAS · COCO-SSD Active' : 'Initializing detector…'));
+  overlayCtx.font = '600 9.5px Inter, sans-serif';
+  const pw = Math.max(152, overlayCtx.measureText(pillText).width + 20);
+  overlayCtx.fillStyle = 'rgba(7, 11, 18, 0.72)';
+  overlayCtx.strokeStyle = isStoppedHint ? 'rgba(20, 184, 166, 0.5)' : 'rgba(0, 210, 180, 0.35)';
   overlayCtx.lineWidth = 1;
   overlayCtx.beginPath();
-  overlayCtx.roundRect(10, 10, 152, 22, 11);
+  overlayCtx.roundRect(10, 10, pw, 22, 11);
   overlayCtx.fill();
   overlayCtx.stroke();
-  overlayCtx.fillStyle = '#00d2b4';
-  overlayCtx.font = '600 9.5px Inter, sans-serif';
+  overlayCtx.fillStyle = '#2dd4bf';
   overlayCtx.textAlign = 'left';
   overlayCtx.textBaseline = 'middle';
-  overlayCtx.fillText(
-    isVideoBuffering
-      ? 'Loading clip…'
-      : (cocoDetector ? 'ADAS · COCO-SSD Active' : 'Initializing detector…'),
-    20,
-    21
-  );
+  overlayCtx.fillText(pillText, 20, 21);
   overlayCtx.restore();
 
   // Object-fit: cover mapping from native video dims to stage dims

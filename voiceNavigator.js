@@ -119,13 +119,13 @@ class VoiceNavigator {
       if (!this.announcedIds.has(eventKey)) {
         this.announcedIds.add(eventKey);
         const scn = scenarioState.activeScenario;
-        let alertPhrase = 'Caution! Imminent hazard ahead. Apply brakes.';
+        let alertPhrase = 'Road hazard ahead.';
         if (scn && scn.hazardType === 'PEDESTRIAN') {
-          alertPhrase = 'Warning: Pedestrian crossing your lane. Brake now.';
+          alertPhrase = 'Pedestrian crossing ahead.';
         } else if (scn && scn.hazardType === 'VEHICLE') {
-          alertPhrase = 'Hazard ahead: Lead vehicle emergency braking. Slow down.';
+          alertPhrase = 'Vehicle ahead.';
         } else if (scn && scn.hazardType === 'CYCLIST') {
-          alertPhrase = 'Caution: Cyclist entering roadway ahead.';
+          alertPhrase = 'Cyclist ahead.';
         }
         this.speak(alertPhrase, 'HIGH');
         return;
@@ -170,11 +170,11 @@ class VoiceNavigator {
         if (lastAnnounced !== state) {
           if (state === 'RED') {
             this.announcedIntersections.set(junctionId, state);
-            this.speak(`Traffic signal ahead is red. Prepare to stop in ${Math.round(stopLineDist)} meters.`, 'HIGH');
+            this.speak(`Red traffic signal ahead in ${Math.round(stopLineDist)} meters.`, 'HIGH');
             return;
           } else if (state === 'YELLOW' && stopLineDist < 50) {
             this.announcedIntersections.set(junctionId, state);
-            this.speak('Signal is yellow. Prepare to stop.', 'NORMAL');
+            this.speak('Yellow traffic signal ahead.', 'NORMAL');
             return;
           }
         }
@@ -192,17 +192,17 @@ class VoiceNavigator {
 
             let phrase = '';
             if (s.type === 'SPEED_LIMIT_30' || (s.subText && s.subText.includes('SCHOOL'))) {
-              phrase = 'Caution: School zone ahead. Speed limit 30 kilometers per hour.';
+              phrase = 'School zone ahead.';
             } else if (s.type === 'GO_SLOW' || (s.subText && s.subText.includes('JUNCTION'))) {
-              phrase = 'Junction ahead. Reduce speed.';
+              phrase = 'Junction ahead.';
             } else if (s.type === 'PEDESTRIAN_CROSSING' || (s.subText && s.subText.includes('CROSSING'))) {
               phrase = 'Pedestrian crossing ahead.';
             } else if (s.type === 'STOP') {
-              phrase = 'Stop sign ahead. Prepare to come to a complete stop.';
+              phrase = 'Stop sign ahead.';
             } else if (s.type === 'GIVE_WAY') {
-              phrase = 'Yield ahead. Watch for merging traffic.';
+              phrase = 'Give way junction ahead.';
             } else if (s.type === 'SPEED_LIMIT_50') {
-              phrase = 'Speed limit 50 kilometers per hour.';
+              phrase = 'Speed sign ahead.';
             } else if (s.name) {
               phrase = `${s.name} ahead.`;
             }

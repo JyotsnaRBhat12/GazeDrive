@@ -634,23 +634,28 @@ export function update(dt, input) {
         if (input.throttle > 0.05) targetCruiseSpeed = null;
 
         brakeForce = input.brake * carCfg.braking + input.handbrake * carCfg.handbrake;
-        // Natural engine braking when throttle is released so car slows down smoothly
-        const coastMultiplier = input.throttle < 0.05 ? 2.4 : 1.0;
-        const dragForce = speed * carCfg.drag * coastMultiplier;
+        // Quick responsive deceleration when accelerator (W / ↑) is released so car reaches 0 km/h promptly
+        const offThrottleDecel = input.throttle < 0.05 ? 12.5 : 0.0;
+        const dragForce = speed * carCfg.drag + offThrottleDecel;
 
         if (speed >= maxGearSpeed) {
           // Reached maximum speed for this gear: Hit rev limiter!
           accelForce = 0;
-          speed = maxGearSpeed;
-          engineRpm = 6300 + Math.sin(performance.now() * 0.05) * 120;
+          speed = Math.max(0, maxGearSpeed - (input.throttle < 0.05 ? (brakeForce + dragForce) * dt : 0));
+          engineRpm = input.throttle < 0.05 ? lerp(engineRpm, 900, Math.min(dt * 10.0, 1.0)) : 6300 + Math.sin(performance.now() * 0.05) * 120;
 
-          if (currentGear === '1' || currentGear === '2') {
+          if (input.throttle >= 0.05 && (currentGear === '1' || currentGear === '2')) {
             gearOverrevTimer += dt;
           }
         } else {
           accelForce = input.throttle * carCfg.acceleration * gearSpec.accelFactor;
           const netAccel = accelForce - brakeForce - dragForce;
           speed += netAccel * dt;
+
+          // Snap cleanly to true zero when releasing gas at very low speed
+          if (input.throttle < 0.05 && speed < 0.35) {
+            speed = 0;
+          }
 
           // Calculate Engine RPM smoothly
           const gearRatio = Math.max(0, Math.min(1.0, speed / Math.max(maxGearSpeed, 0.1)));
