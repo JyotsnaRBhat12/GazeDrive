@@ -34,7 +34,7 @@ export class GazeCalibrationEngine {
       // targetY = ay[0] + ay[1]*ix + ay[2]*iy
       ax: [0.5, -10.0, 0.0],
       ay: [0.5, 0.0, 10.0],
-      rmsErrorPx: null,
+      rmsErrorPx: 0,
       sampleCount: 0,
     };
 

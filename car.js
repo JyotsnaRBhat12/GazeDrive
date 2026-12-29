@@ -19,25 +19,11 @@ let wheels = [];
 let brakeLightLeftMat, brakeLightRightMat, brakeLightCenterMat;
 let brakePointLight;
 
-// Shared Vehicle Dimensions (derived from CONFIG.VEHICLE_DIMS)
-export const CAR_DIMENSIONS = {
-  width: CONFIG.VEHICLE_DIMS.width,
-  height: CONFIG.VEHICLE_DIMS.height,
-  length: CONFIG.VEHICLE_DIMS.length,
-  halfWidth: CONFIG.VEHICLE_DIMS.halfWidth,
-  halfLength: CONFIG.VEHICLE_DIMS.halfLength,
-};
-
 // State variables (Player starts in LEFT lane for Indian Left-Hand Traffic; looking down +Z, +X is screen left)
-let speed = 0; // Current longitudinal speed in m/s
-let lateralVelocity = 0; // Current lateral velocity in m/s
-let measuredAccelMs2 = 0; // Actual measured longitudinal acceleration (negative when braking)
-let measuredDecelMs2 = 0; // Actual measured deceleration (>= 0)
+let speed = 0; // Current speed in m/s
 let distanceTraveled = 0; // Total distance in meters
-let position = new THREE.Vector3(CONFIG.LANES.leftCenterX, 0, 0);
-let prevPosition = new THREE.Vector3(CONFIG.LANES.leftCenterX, 0, 0);
+let position = new THREE.Vector3(2.2, 0, 0);
 let targetCruiseSpeed = null; // Optional cruise target speed in m/s
-let simElapsedMs = 0; // Simulation-only clock (freezes when paused)
 
 // Driving Test System State: Seatbelt & Transmission
 let isSeatbeltFastened = true; // Starts fastened for smooth driving; toggle anytime with [B] or HUD button
@@ -568,172 +554,152 @@ export function setCameraMode(mode) {
 
 
 /**
- * Updates car physics using small substeps for consistent braking/steering at any frame rate.
- * Completely freezes when dt <= 0 (paused).
+ * Updates car physics, world position, wheel rotations, brake lights, and body tilt.
  */
 export function update(dt, input) {
   const carCfg = CONFIG.CAR;
 
-  if (input && input.reset) {
+  if (input.reset) {
     reset();
     return;
   }
 
-  // Record previous position before this frame's step for swept collision detection
-  prevPosition.copy(position);
+  const gearSpec = CONFIG.GEARS[currentGear] || CONFIG.GEARS['1'];
 
-  // Strict pause freeze: do not advance speed, position, RPM, animations, or timers
-  if (!dt || dt <= 0) {
-    lateralVelocity = 0;
-    return;
-  }
-
-  const maxStep = (CONFIG.PHYSICS && CONFIG.PHYSICS.maxSubstepDt) || 0.01;
-  const numSteps = Math.max(1, Math.ceil(dt / maxStep));
-  const stepDt = dt / numSteps;
-  const frameStartSpeed = speed;
-  const frameStartX = position.x;
-
-  let lastAccelForce = 0;
-  let lastBrakeForce = 0;
-  let lastSpeedScale = 0;
+  // 1. Calculate Acceleration & Braking forces based on Transmission Gear
   const isBraking = input.brake > 0.05 || input.handbrake > 0.05;
   if (isBraking) {
     targetCruiseSpeed = null;
   }
 
-  for (let s = 0; s < numSteps; s++) {
-    simElapsedMs += stepDt * 1000;
-    const gearSpec = CONFIG.GEARS[currentGear] || CONFIG.GEARS['1'];
-    let accelForce = 0;
-    let brakeForce = 0;
+  let accelForce = 0;
+  let brakeForce = 0;
 
-    // Handle Neutral Gear (N)
-    if (currentGear === 'N') {
+  // Handle Neutral Gear (N)
+  if (currentGear === 'N') {
+    accelForce = 0;
+    brakeForce = input.brake * carCfg.braking + input.handbrake * carCfg.handbrake;
+    const dragForce = speed * carCfg.drag;
+    speed = Math.max(0, speed - (brakeForce + dragForce) * dt);
+
+    // Engine revs freely in Neutral when throttle is pressed
+    const targetRpm = 900 + input.throttle * 5800;
+    engineRpm = lerp(engineRpm, targetRpm, Math.min(dt * 10.0, 1.0));
+  }
+  // Handle Reverse Gear (R)
+  else if (currentGear === 'R') {
+    const maxRevSpeed = Math.abs(gearSpec.maxKmh / 3.6); // ~4.16 m/s
+    if (input.throttle > 0.05 && !isBraking) {
+      targetCruiseSpeed = null;
+      speed = Math.max(-maxRevSpeed, speed - input.throttle * (carCfg.acceleration * 0.7) * dt);
+    } else {
+      // Natural rolling stop or braking in reverse
+      if (isBraking) {
+        speed = Math.min(0, speed + (input.brake * carCfg.braking + input.handbrake * carCfg.handbrake) * dt);
+      } else {
+        speed = Math.min(0, speed + speed * carCfg.drag * dt);
+      }
+    }
+    const revRatio = Math.abs(speed) / maxRevSpeed;
+    const targetRpm = 900 + revRatio * 3800 + input.throttle * 800;
+    engineRpm = lerp(engineRpm, targetRpm, Math.min(dt * 8.0, 1.0));
+  }
+  // Handle Forward Gears ('1' through '5')
+  else {
+    // A. Engine Stall Detection:
+    // If starting from rest (speed < 1.8 m/s) in 4th or 5th gear and driver steps on gas
+    if ((currentGear === '4' || currentGear === '5') && speed < 1.8 && input.throttle > 0.25) {
+      isEngineStalled = true;
+      speed = 0;
+      engineRpm = 450 + Math.sin(performance.now() * 0.04) * 80;
+    }
+
+    if (isEngineStalled) {
+      // Vehicle stalled! Player must downshift or brake to recover
+      speed = 0;
       accelForce = 0;
-      brakeForce = input.brake * carCfg.braking + input.handbrake * carCfg.handbrake;
-      const dragForce = speed * carCfg.drag;
-      if (speed >= 0) {
-        speed = Math.max(0, speed - (brakeForce + dragForce) * stepDt);
-      } else {
-        speed = Math.min(0, speed + (brakeForce - dragForce) * stepDt);
-      }
+      brakeForce = 0;
+      engineRpm = lerp(engineRpm, 450, dt * 5.0);
+    } else {
+      const maxGearSpeed = gearSpec.maxKmh / 3.6;
 
-      const targetRpm = 900 + input.throttle * 5800;
-      engineRpm = lerp(engineRpm, targetRpm, Math.min(stepDt * 10.0, 1.0));
-    }
-    // Handle Reverse Gear (R)
-    else if (currentGear === 'R') {
-      const maxRevSpeed = Math.abs(gearSpec.maxKmh / 3.6); // ~4.16 m/s
-      if (input.throttle > 0.05 && !isBraking) {
-        targetCruiseSpeed = null;
-        speed = Math.max(-maxRevSpeed, speed - input.throttle * (carCfg.acceleration * 0.7) * stepDt);
-      } else if (isBraking) {
+      if (targetCruiseSpeed !== null && input.throttle < 0.05 && !isBraking) {
+        // Cruise control smoothly matches target
+        const prevSpeed = speed;
+        speed = lerp(speed, Math.min(targetCruiseSpeed, maxGearSpeed), Math.min(dt * 4.0, 1.0));
+        const deltaV = (speed - prevSpeed) / Math.max(dt, 0.001);
+        if (deltaV > 0) accelForce = Math.min(deltaV, carCfg.acceleration);
+        else brakeForce = Math.min(-deltaV, carCfg.braking);
+      } else {
+        if (input.throttle > 0.05) targetCruiseSpeed = null;
+
         brakeForce = input.brake * carCfg.braking + input.handbrake * carCfg.handbrake;
-        speed = Math.min(0, speed + brakeForce * stepDt);
-      } else {
-        speed = Math.min(0, speed - speed * carCfg.drag * stepDt);
-      }
-      const revRatio = Math.abs(speed) / maxRevSpeed;
-      const targetRpm = 900 + revRatio * 3800 + input.throttle * 800;
-      engineRpm = lerp(engineRpm, targetRpm, Math.min(stepDt * 8.0, 1.0));
-    }
-    // Handle Forward Gears ('1' through '5')
-    else {
-      if ((currentGear === '4' || currentGear === '5') && speed < 1.8 && input.throttle > 0.25) {
-        isEngineStalled = true;
-        speed = 0;
-        engineRpm = 450 + Math.sin(simElapsedMs * 0.04) * 80;
-      }
+        // Quick responsive deceleration when accelerator (W / ↑) is released so car reaches 0 km/h promptly
+        const offThrottleDecel = input.throttle < 0.05 ? 12.5 : 0.0;
+        const dragForce = speed * carCfg.drag + offThrottleDecel;
 
-      if (isEngineStalled) {
-        speed = 0;
-        accelForce = 0;
-        brakeForce = 0;
-        engineRpm = lerp(engineRpm, 450, Math.min(stepDt * 5.0, 1.0));
-      } else {
-        const maxGearSpeed = gearSpec.maxKmh / 3.6;
+        if (speed >= maxGearSpeed) {
+          // Reached maximum speed for this gear: Hit rev limiter!
+          accelForce = 0;
+          speed = Math.max(0, maxGearSpeed - (input.throttle < 0.05 ? (brakeForce + dragForce) * dt : 0));
+          engineRpm = input.throttle < 0.05 ? lerp(engineRpm, 900, Math.min(dt * 10.0, 1.0)) : 6300 + Math.sin(performance.now() * 0.05) * 120;
 
-        if (targetCruiseSpeed !== null && input.throttle < 0.05 && !isBraking) {
-          const prevSpd = speed;
-          speed = lerp(speed, Math.min(targetCruiseSpeed, maxGearSpeed), Math.min(stepDt * 4.0, 1.0));
-          const deltaV = (speed - prevSpd) / Math.max(stepDt, 0.001);
-          if (deltaV > 0) accelForce = Math.min(deltaV, carCfg.acceleration);
-          else brakeForce = Math.min(-deltaV, carCfg.braking);
-        } else {
-          if (input.throttle > 0.05) targetCruiseSpeed = null;
-
-          brakeForce = input.brake * carCfg.braking + input.handbrake * carCfg.handbrake;
-          // Quick responsive deceleration when accelerator (W / ↑) is released so car reaches 0 km/h promptly
-          const offThrottleDecel = input.throttle < 0.05 ? 12.5 : 0.0;
-          const dragForce = speed * carCfg.drag + offThrottleDecel;
-
-          if (speed >= maxGearSpeed && !isBraking) {
-            accelForce = 0;
-            speed = Math.max(0, maxGearSpeed - (input.throttle < 0.05 ? (brakeForce + dragForce) * stepDt : 0));
-            engineRpm = input.throttle < 0.05 ? lerp(engineRpm, 900, Math.min(stepDt * 10.0, 1.0)) : 6300 + Math.sin(simElapsedMs * 0.05) * 120;
-
-            if (input.throttle >= 0.05 && (currentGear === '1' || currentGear === '2')) {
-              gearOverrevTimer += stepDt;
-            }
-          } else {
-            accelForce = input.throttle * carCfg.acceleration * gearSpec.accelFactor;
-            const netAccel = accelForce - brakeForce - dragForce;
-            speed += netAccel * stepDt;
-
-            // Snap cleanly to true zero when releasing gas at very low speed
-            if (input.throttle < 0.05 && speed < 0.35) {
-              speed = 0;
-            }
-
-            const gearRatio = Math.max(0, Math.min(1.0, speed / Math.max(maxGearSpeed, 0.1)));
-            const targetRpm = 900 + gearRatio * 4600 + input.throttle * 700;
-            engineRpm = lerp(engineRpm, targetRpm, Math.min(stepDt * 8.0, 1.0));
-            gearOverrevTimer = Math.max(0, gearOverrevTimer - stepDt * 2.0);
+          if (input.throttle >= 0.05 && (currentGear === '1' || currentGear === '2')) {
+            gearOverrevTimer += dt;
           }
+        } else {
+          accelForce = input.throttle * carCfg.acceleration * gearSpec.accelFactor;
+          const netAccel = accelForce - brakeForce - dragForce;
+          speed += netAccel * dt;
+
+          // Snap cleanly to true zero when releasing gas at very low speed
+          if (input.throttle < 0.05 && speed < 0.35) {
+            speed = 0;
+          }
+
+          // Calculate Engine RPM smoothly
+          const gearRatio = Math.max(0, Math.min(1.0, speed / Math.max(maxGearSpeed, 0.1)));
+          const targetRpm = 900 + gearRatio * 4600 + input.throttle * 700;
+          engineRpm = lerp(engineRpm, targetRpm, Math.min(dt * 8.0, 1.0));
+          gearOverrevTimer = Math.max(0, gearOverrevTimer - dt * 2.0);
         }
+      }
 
-        if (speed < 0) speed = 0;
-        if (speed > maxGearSpeed && !isBraking) speed = maxGearSpeed;
+      if (speed < 0) speed = 0;
+      if (speed > maxGearSpeed) speed = maxGearSpeed;
 
-        // Auto-downshift smoothly when releasing throttle or braking so gear tracks road speed
-        if (input.throttle < 0.05 || isBraking) {
-          const kmhNow = speed * 3.6;
-          if (currentGear === '5' && kmhNow < 60) currentGear = '4';
-          else if (currentGear === '4' && kmhNow < 42) currentGear = '3';
-          else if (currentGear === '3' && kmhNow < 25) currentGear = '2';
-          else if (currentGear === '2' && kmhNow < 10) currentGear = '1';
+      // Auto-downshift smoothly when releasing throttle or braking so gear tracks road speed
+      if (input.throttle < 0.05 || isBraking) {
+        const kmhNow = speed * 3.6;
+        if (currentGear === '5' && kmhNow < 60) {
+          currentGear = '4';
+        } else if (currentGear === '4' && kmhNow < 42) {
+          currentGear = '3';
+        } else if (currentGear === '3' && kmhNow < 25) {
+          currentGear = '2';
+        } else if (currentGear === '2' && kmhNow < 10) {
+          currentGear = '1';
         }
       }
     }
-
-    distanceTraveled += Math.abs(speed) * stepDt;
-
-    // Steering & Movement (Looking down +Z: Screen Left is +X, Screen Right is -X)
-    const speedScale = Math.min(Math.abs(speed) / (carCfg.maxSpeed * 0.15), 1.0);
-    const dx = -input.steer * carCfg.steerSpeed * speedScale * stepDt * (speed < 0 ? -1 : 1);
-
-    position.x += dx;
-    if (position.x < -carCfg.roadBoundsX) position.x = -carCfg.roadBoundsX;
-    if (position.x > carCfg.roadBoundsX) position.x = carCfg.roadBoundsX;
-
-    position.z += speed * stepDt;
-
-    lastAccelForce = accelForce;
-    lastBrakeForce = brakeForce;
-    lastSpeedScale = speedScale;
   }
 
-  // Compute genuine measured longitudinal acceleration/deceleration and lateral velocity
-  const instantAccel = (speed - frameStartSpeed) / dt;
-  measuredAccelMs2 = lerp(measuredAccelMs2, instantAccel, Math.min(dt * 12.0, 1.0));
-  measuredDecelMs2 = Math.max(0, -measuredAccelMs2);
-  lateralVelocity = (position.x - frameStartX) / dt;
+  distanceTraveled += Math.abs(speed) * dt;
 
+  // 2. Steering & Movement (Looking down +Z: Screen Left is +X, Screen Right is -X)
+  const speedScale = Math.min(Math.abs(speed) / (carCfg.maxSpeed * 0.15), 1.0);
+  const dx = -input.steer * carCfg.steerSpeed * speedScale * dt * (speed < 0 ? -1 : 1);
+
+  position.x += dx;
+
+  if (position.x < -carCfg.roadBoundsX) position.x = -carCfg.roadBoundsX;
+  if (position.x > carCfg.roadBoundsX) position.x = carCfg.roadBoundsX;
+
+  position.z += speed * dt;
   carGroup.position.copy(position);
 
   // 3. Visual Wheel Rotations & Dynamic Interior Steering Wheel Turn
-  const steerAngle = -input.steer * carCfg.maxSteerAngle * lastSpeedScale;
+  const steerAngle = -input.steer * carCfg.maxSteerAngle * speedScale;
   frontLeftPivot.rotation.y = steerAngle;
   frontRightPivot.rotation.y = steerAngle;
 
@@ -763,23 +729,23 @@ export function update(dt, input) {
     seatbeltMesh3D.visible = isSeatbeltFastened;
   }
 
-  const wheelRadius = 0.28;
+  const wheelRadius = 0.35;
   const angularVelocity = speed / wheelRadius;
   wheels.forEach((w) => {
     w.rotation.x += angularVelocity * dt;
   });
 
   // 4. Dynamic Body Pitch & Roll
-  const targetPitch = (lastAccelForce / carCfg.acceleration - (lastBrakeForce / carCfg.braking)) * carCfg.pitchSensitivity;
-  const targetRoll = input.steer * carCfg.rollSensitivity * lastSpeedScale;
+  const targetPitch = (accelForce / carCfg.acceleration - (brakeForce / carCfg.braking)) * carCfg.pitchSensitivity;
+  const targetRoll = input.steer * carCfg.rollSensitivity * speedScale;
 
-  currentPitch = lerp(currentPitch, targetPitch, Math.min(dt * 8.0, 1.0));
-  currentRoll = lerp(currentRoll, targetRoll, Math.min(dt * 8.0, 1.0));
+  currentPitch = lerp(currentPitch, targetPitch, dt * 8.0);
+  currentRoll = lerp(currentRoll, targetRoll, dt * 8.0);
 
   chassisGroup.rotation.x = currentPitch;
   chassisGroup.rotation.z = currentRoll;
 
-  // 5. Dynamic Brake Lights Glow (all 3 elements: left, right, center lightbar)
+  // 5. Dynamic Brake Lights Glow
   const activeColor = new THREE.Color(CONFIG.COLORS.carBrakeLightsActive);
   const normalColor = new THREE.Color(CONFIG.COLORS.carBrakeLightsNormal);
 
@@ -792,12 +758,6 @@ export function update(dt, input) {
     brakeLightRightMat.emissive.copy(activeColor);
     brakeLightRightMat.emissiveIntensity = 2.5;
 
-    if (brakeLightCenterMat) {
-      brakeLightCenterMat.color.copy(activeColor);
-      brakeLightCenterMat.emissive.copy(activeColor);
-      brakeLightCenterMat.emissiveIntensity = 2.2;
-    }
-
     brakePointLight.intensity = 2.0;
   } else {
     brakeLightLeftMat.color.copy(normalColor);
@@ -808,77 +768,22 @@ export function update(dt, input) {
     brakeLightRightMat.emissive.copy(normalColor);
     brakeLightRightMat.emissiveIntensity = 0.3;
 
-    if (brakeLightCenterMat) {
-      brakeLightCenterMat.color.copy(normalColor);
-      brakeLightCenterMat.emissive.copy(normalColor);
-      brakeLightCenterMat.emissiveIntensity = 0.3;
-    }
-
     brakePointLight.intensity = 0;
   }
 }
 
 
-/**
- * Physically resolves a collision by moving player to the safe non-penetrating position
- * and reducing velocity along the impact axis.
- */
-export function applyCollisionImpact(resolution = null) {
-  targetCruiseSpeed = null;
-
-  if (resolution && typeof resolution === 'object') {
-    const { safeX, safeZ, normalX = 0, normalZ = -1, otherSpeedZ = 0 } = resolution;
-    const roadLimit = CONFIG.CAR.roadBoundsX;
-
-    if (Number.isFinite(safeX)) {
-      position.x = Math.max(-roadLimit, Math.min(roadLimit, safeX));
-    }
-    if (Number.isFinite(safeZ)) {
-      position.z = safeZ;
-    }
-
-    if (Math.abs(normalZ) >= Math.abs(normalX)) {
-      // Longitudinal impact (front/rear collision)
-      const restitution = (CONFIG.PHYSICS && CONFIG.PHYSICS.collisionRestitution) || 0.12;
-      if (normalZ < 0 && speed > otherSpeedZ) {
-        const minTarget = Math.max(0, otherSpeedZ);
-        speed = Math.min(minTarget, speed * restitution);
-      } else if (normalZ > 0 && speed < otherSpeedZ) {
-        speed = Math.max(0, otherSpeedZ * 0.5);
-      } else {
-        speed = Math.max(0, speed * restitution);
-      }
-      // Do NOT fake braking deceleration on impact (collision != driver braking!)
-      measuredAccelMs2 = 0;
-      measuredDecelMs2 = 0;
-      currentPitch = -0.14; // Bonnet dip on frontal crash
-    } else {
-      // Lateral side-swipe: block lateral penetration and scrub forward speed moderately
-      lateralVelocity = 0;
-      speed = speed * 0.72;
-      currentRoll = normalX * 0.10;
-    }
-  } else {
-    speed = Math.max(0, speed * 0.15);
-    position.z -= 0.4;
-    currentPitch = -0.15;
-  }
-
-  if (carGroup) {
-    carGroup.position.copy(position);
-  }
+export function applyCollisionImpact() {
+  speed = Math.max(0, speed * 0.15); // Drop speed dramatically on crash
+  position.z -= 0.4; // Minor recoil setback
+  currentPitch = -0.15; // Visual bonnet dip on crash
 }
 
 export function reset() {
   speed = 0;
-  lateralVelocity = 0;
-  measuredAccelMs2 = 0;
-  measuredDecelMs2 = 0;
   distanceTraveled = 0;
   targetCruiseSpeed = null;
-  simElapsedMs = 0;
-  position.set(CONFIG.LANES.leftCenterX, 0, 0);
-  prevPosition.copy(position);
+  position.set(2.2, 0, 0);
   currentGear = '1';
   isSeatbeltFastened = true;
   isEngineStalled = false;
@@ -959,7 +864,6 @@ export function getCruiseSpeedKmh() {
 export function teleport(x, z, targetSpeed = null) {
   if (x !== undefined && x !== null) position.x = x;
   if (z !== undefined && z !== null) position.z = z;
-  prevPosition.copy(position);
   if (targetSpeed !== null) {
     speed = targetSpeed;
     targetCruiseSpeed = speed > 0 ? speed : null;
@@ -1103,34 +1007,6 @@ export function getGearOverrevTimer() {
 
 export function getPosition() {
   return position;
-}
-
-export function getPreviousPosition() {
-  return prevPosition;
-}
-
-export function getVelocity() {
-  return { x: lateralVelocity, z: speed };
-}
-
-export function getMeasuredAccelMs2() {
-  return measuredAccelMs2;
-}
-
-export function getMeasuredDecelMs2() {
-  return measuredDecelMs2;
-}
-
-export function getDimensions() {
-  return { ...CAR_DIMENSIONS };
-}
-
-export function getFrontBumperZ() {
-  return position.z + CAR_DIMENSIONS.halfLength;
-}
-
-export function getRearBumperZ() {
-  return position.z - CAR_DIMENSIONS.halfLength;
 }
 
 export function getSpeedMs() {
