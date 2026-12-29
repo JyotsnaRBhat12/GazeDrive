@@ -2848,5 +2848,43 @@
     "vivaGrade": "A",
     "vivaScore": 90,
     "mambaSsmNorm": 1.84
+  },
+  {
+    "sessionId": "GD-MY8UYRBA",
+    "candidateId": "Candidate #402",
+    "timestamp": 1798557949126.0,
+    "scenarioId": "SCN_01_PEDESTRIAN_CROSSING",
+    "scenarioName": "Urban Pedestrian Jaywalking Incident",
+    "firstFixationLatencyMs": 10.0,
+    "isLatencyPass": true,
+    "secondaryDwellMs": 2786.0,
+    "isDwellPass": true,
+    "reactionInput": "NONE",
+    "reactionTimeMs": 0.0,
+    "outcome": "COLLISION",
+    "score": 60,
+    "eyesOpenAvg": 96.5,
+    "vivaGrade": "A",
+    "vivaScore": 90,
+    "mambaSsmNorm": 1.84
+  },
+  {
+    "sessionId": "GD-MY8UYYMT",
+    "candidateId": "Candidate #402",
+    "timestamp": 1798557958613.0,
+    "scenarioId": "SCN_02_SUDDEN_BRAKE_VEHICLE",
+    "scenarioName": "Lead Vehicle Emergency Braking",
+    "firstFixationLatencyMs": 10.0,
+    "isLatencyPass": true,
+    "secondaryDwellMs": 5041.0,
+    "isDwellPass": true,
+    "reactionInput": "NONE",
+    "reactionTimeMs": 0.0,
+    "outcome": "COLLISION",
+    "score": 60,
+    "eyesOpenAvg": 96.5,
+    "vivaGrade": "A",
+    "vivaScore": 90,
+    "mambaSsmNorm": 1.84
   }
 ]
