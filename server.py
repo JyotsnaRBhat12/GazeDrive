@@ -30,22 +30,43 @@ RESULTS_FILE = os.path.join(os.path.dirname(__file__), "results.json")
 
 class TestResultSubmission(BaseModel):
     sessionId: str
-    candidateId: Optional[str] = "Candidate #402"
+    candidateId: Optional[str] = None
     timestamp: float
     scenarioId: str
     scenarioName: str
+    hazardType: Optional[str] = None
+    hazardActivationMs: Optional[float] = None
     firstFixationLatencyMs: float
     isLatencyPass: bool
     secondaryDwellMs: float
     isDwellPass: bool
-    reactionInput: str # BRAKE, SWERVE, NONE
+    attentionOutcome: Optional[str] = None
+    drivingOutcome: Optional[str] = None
+    reactionInput: str # BRAKE, HANDBRAKE, SWERVE_LEFT, SWERVE_RIGHT, NONE
     reactionTimeMs: float
-    outcome: str # SUCCESS, COLLISION
+    initialSpeedKmh: Optional[float] = None
+    speedAfterBrakingKmh: Optional[float] = None
+    measuredDecelMs2: Optional[float] = None
+    minGapM: Optional[float] = None
+    minLateralClearanceM: Optional[float] = None
+    lateralDisplacementM: Optional[float] = None
+    stoppingDistanceM: Optional[float] = None
+    minTtcSeconds: Optional[float] = None
+    collided: Optional[bool] = None
+    failureReason: Optional[str] = None
+    outcome: str # SUCCESS, COLLISION, FAILED
     score: int
-    eyesOpenAvg: float
-    vivaGrade: Optional[str] = "A"
-    vivaScore: Optional[int] = 90
-    mambaSsmNorm: Optional[float] = 1.84
+    attentionScore: Optional[int] = None
+    drivingScore: Optional[int] = None
+    eyesOpenAvg: Optional[float] = None
+    vivaGrade: Optional[str] = None
+    vivaScore: Optional[int] = None
+    mambaSsmNorm: Optional[float] = None
+    totalHazardOccurrences: Optional[int] = None
+    failedHazardOccurrences: Optional[int] = None
+    maxAcceptableHazards: Optional[int] = None
+    isTestDisqualified: Optional[bool] = None
+    violations: Optional[List[Dict[str, Any]]] = None
 
 class VivaQuestionRequest(BaseModel):
     candidateId: Optional[str] = "Candidate #402"

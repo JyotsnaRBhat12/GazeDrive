@@ -282,7 +282,7 @@ export function init(scene) {
 
   activeSigns.length = 0;
 
-  // Staggered road signs placed along the left sidewalk (X = -5.1m for Left-Hand Traffic)
+  // Staggered road signs placed along the LEFT sidewalk (X = +5.0m for Indian Left-Hand Traffic)
   const signSequence = [
     { type: 'GO_SLOW', subText: 'JUNCTION AHEAD', z: 65, speedLimit: 35, name: 'Go Slow - Junction Ahead' },
     { type: 'SPEED_LIMIT_30', subText: 'SCHOOL ZONE', z: 155, speedLimit: 30, name: 'Speed Limit 30 - School Zone' },
@@ -294,7 +294,7 @@ export function init(scene) {
 
   signSequence.forEach((cfg, idx) => {
     const mesh = buildSignMesh(cfg.type, cfg.subText);
-    const xPos = -5.0; // Left curb edge
+    const xPos = 5.0; // Left curb edge (+X in LHT convention)
     mesh.position.set(xPos, 0, cfg.z);
     signsGroup.add(mesh);
 
@@ -343,8 +343,8 @@ export function update(dt, carPos, speedKmh, camera, screenW, screenH, gazePoint
       nearestUpcomingSign = { ...s, distanceM: Math.round(distZ) };
     }
 
-    // Check Gaze Fixation on Sign Board via Camera 2D Projection
-    if (camera && gazePoint && gazePoint.valid && distZ > 5 && distZ < 75) {
+    // Check Gaze Fixation on Sign Board via Camera 2D Projection (only while sim is running)
+    if (dt > 0 && camera && gazePoint && gazePoint.valid && distZ > 5 && distZ < 75) {
       tempV.copy(s.mesh.position);
       tempV.y += 2.6; // Center of sign board
       tempV.project(camera);
@@ -378,13 +378,13 @@ export function update(dt, carPos, speedKmh, camera, screenW, screenH, gazePoint
     }
 
     // Count passed sign once
-    if (distZ < 0 && !s.passed) {
+    if (dt > 0 && distZ < 0 && !s.passed) {
       s.passed = true;
       totalSignsEncountered++;
     }
 
     // Recycle passed signs forward
-    if (carPos.z > s.zPos + 40) {
+    if (dt > 0 && carPos.z > s.zPos + 40) {
       s.zPos += 540; // Push forward down the road
       s.mesh.position.z = s.zPos;
       s.acknowledgedByGaze = false;

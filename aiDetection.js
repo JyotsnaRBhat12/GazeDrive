@@ -1613,6 +1613,18 @@ export function isEyesCurrentlyPaused() {
   return isEyesPaused;
 }
 
+export function getCurrentEyesOpen() {
+  if (!isWebcamActive && simulatedDriverPose === 'ROAD_AHEAD' && simulatedEyesState === 'OPEN') {
+    // Still report live state when simulation monitoring is active
+    return typeof currentEyesOpen === 'number' ? currentEyesOpen : null;
+  }
+  return typeof currentEyesOpen === 'number' ? currentEyesOpen : null;
+}
+
+export function isWebcamMonitoringActive() {
+  return isWebcamActive;
+}
+
 export function getEyePauseReason() {
   return eyePauseReason;
 }

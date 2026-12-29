@@ -1,6 +1,45 @@
 // GazeDrive Configuration & Constants
 
 export const CONFIG = {
+  // Coordinate System Convention (Indian Left-Hand Traffic, looking down +Z with +Y up):
+  //   Forward: +Z | Left: +X (screen left) | Right: -X (screen right)
+  //   Player travel lane center: +2.2 m | Oncoming lane center: -2.2 m
+  LANES: {
+    leftCenterX: 2.2,       // Player travel lane (Indian LHT)
+    rightCenterX: -2.2,     // Oncoming / overtaking lane
+    halfRoadWidth: 4.4,     // Road edges at x = ±4.4 m
+    leftCurbX: 4.4,
+    rightCurbX: -4.4,
+    wrongSideThresholdX: -0.45,
+  },
+
+  // Shared Player Vehicle Dimensions (meters) used by car, hazards, collision, and rules
+  VEHICLE_DIMS: {
+    width: 1.46,
+    height: 1.15,
+    length: 3.60,
+    halfWidth: 0.73,
+    halfHeight: 0.575,
+    halfLength: 1.80,
+    frontBumperOffsetZ: 1.80,
+    rearBumperOffsetZ: -1.80,
+  },
+
+  // Shared Physics, Collision, & Practical Assessment Thresholds
+  PHYSICS: {
+    maxSubstepDt: 0.01,            // Max physics substep (100 Hz) to prevent tunneling
+    collisionPaddingM: 0.02,       // Separation buffer after penetration resolution
+    collisionRestitution: 0.12,    // Speed retained along impact axis on collision
+    safeFollowingGapM: 4.0,        // Minimum safe bumper-to-bumper gap behind lead vehicle
+    tailgatingWarnGapM: 6.0,       // Gap below which tailgating warning triggers at speed
+    brakeDecelThresholdMs2: 2.5,   // Minimum actual deceleration (m/s^2) to confirm braking response
+    swerveMinDisplacementM: 1.1,   // Minimum lateral shift (m) to validate an evasive lane change
+    stoppingBufferM: 1.5,          // Required buffer before pedestrian/obstacle crossing line
+    reactionGraceMs: 250,          // Allowed brief ramp-up window after input before judging decel
+    minSafeLateralClearanceM: 0.35,// Minimum side gap between vehicle edges during pass
+    nominalBrakeDecelMs2: 18.0,    // Conservative effective braking capability for stopping-dist calc
+  },
+
   // Car Physics & Dimensions (Tunable dynamically via UI sliders)
   CAR: {
     maxSpeed: 33.33, // ~120 km/h in m/s (1 m/s = 3.6 km/h)
@@ -11,7 +50,7 @@ export const CONFIG = {
     steerSpeed: 3.8, // Horizontal turn speed factor
     steerReturnSpeed: 6.0, // Speed at which steering centers
     maxSteerAngle: 0.38, // Visual front wheel turn angle in radians
-    roadBoundsX: 3.4, // Car X limit to stay within road/sidewalk bounds
+    roadBoundsX: 3.55, // Car X limit to stay within road/sidewalk bounds (4.4 - 0.73 = 3.67)
     pitchSensitivity: 0.035, // Body pitch intensity on accel/brake
     rollSensitivity: 0.045, // Body roll intensity on turning
   },

@@ -14,10 +14,11 @@ import { setupEnvironmentSky } from './assetLoader.js';
 import { setEnvironmentQuality } from './scenery.js';
 import { scenarioEngine } from './scenarioEngine.js';
 import * as trafficSigns from './trafficSigns.js';
-import { forceResumeEyes } from './aiDetection.js';
+import { forceResumeEyes, getCurrentEyesOpen } from './aiDetection.js';
 import { voiceNavigator } from './voiceNavigator.js';
 import { getRoadMode } from './dashcamVideo.js';
 import { sendCarlaControl, isCarlaActive } from './carlaClient.js';
+import { computeLongitudinalGap } from './collision.js';
 
 let scene, camera, renderer, clock, dirLight;
 let cameraMode = 'DRIVER'; // Default to Photorealistic First-Person Driver View ('DRIVER' or 'CHASE')
@@ -122,6 +123,8 @@ function initApp() {
       trafficLight.reset(0);
       trafficSigns.reset(0);
       ruleEngine.reset();
+      scenarioEngine.resetTrial();
+      voiceNavigator.reset();
       hud.handleReset();
       telemetry.logEvent('SIMULATION_RESET');
     },
@@ -286,42 +289,136 @@ function animate() {
       dirLight.target.position.copy(carPos);
     }
 
+    // SINGLE SIMULATION CLOCK: every module receives effectiveDt (0 when paused!)
     road.update(carPos.z);
     trafficLight.update(effectiveDt, carPos);
     hazards.update(effectiveDt, carPos, speedKmh, input);
 
-    signsData = trafficSigns.update(effectiveDt > 0 ? effectiveDt : dt, carPos, speedKmh, camera, w, h, gaze);
+    signsData = trafficSigns.update(effectiveDt, carPos, speedKmh, camera, w, h, gaze);
     signsOverlay = trafficSigns.getSignsScreenOverlay(camera, w, h, carPos.z);
     upcomingIntersection = trafficLight.getUpcomingIntersection(carPos.z);
 
-    ruleEngine.update(effectiveDt, carPos, speedKmh, input, signsData.activeZoneLimit, signsData.activeZoneName);
-    updateCamera(effectiveDt > 0 ? effectiveDt : dt, car.getCarMesh(), carPos, cameraMode);
+    // Find closest visible vehicle strictly ahead in player's lane for following-distance rule check
+    let leadGapM = null;
+    const physList = hazards.getAllPhysicalHazards();
+    for (let i = 0; i < physList.length; i++) {
+      const h = physList[i];
+      if (!h.mesh || !h.mesh.visible || !h.active || h.type !== 'vehicle') continue;
+      if (Math.abs(h.position.x - carPos.x) < (car.CAR_DIMENSIONS.width + h.dimensions.width) * 0.5) {
+        const g = computeLongitudinalGap(carPos, car.CAR_DIMENSIONS, h.position, h.dimensions);
+        if (g >= 0 && (leadGapM === null || g < leadGapM)) {
+          leadGapM = g;
+        }
+      }
+    }
 
-    telemetry.recordFrame({
-      frameIndex,
-      posX: carPos.x,
-      posZ: carPos.z,
+    ruleEngine.update(effectiveDt, carPos, speedKmh, input, signsData.activeZoneLimit, signsData.activeZoneName, leadGapM);
+    updateCamera(effectiveDt, car.getCarMesh(), carPos, cameraMode);
+
+    if (effectiveDt > 0) {
+      telemetry.recordFrame({
+        frameIndex,
+        posX: carPos.x,
+        posZ: carPos.z,
+        speedMs,
+        speedKmh,
+        steering: input.steer,
+        throttle: input.throttle,
+        brake: input.brake,
+        seatbelt: car.getSeatbeltStatus(),
+        currentGear: car.getCurrentGear(),
+        engineRpm: car.getEngineRpm(),
+        cameraMode,
+      });
+    }
+
+    // Build real physical vehicle state for ScenarioEngine validation
+    let hazardWorld = hazards.getActiveScenarioHazardWorld(camera, w, h);
+
+    // Align and project REAL 3D red traffic signal during RED_SIGNAL scenario
+    // so the 3D scene, red alert banner, and warning modal all share the EXACT same distance!
+    const currentScn = scenarioEngine.getState().activeScenario;
+    if (currentScn && currentScn.policyType === 'RED_SIGNAL') {
+      const prevAlert = scenarioEngine.getState().isAlertActive;
+      if (effectiveDt > 0 && !prevAlert) {
+        upcomingIntersection = trafficLight.positionUpcomingIntersectionForScenario(carPos.z, 48, 'RED') || upcomingIntersection;
+      }
+      if (upcomingIntersection && upcomingIntersection.state === 'RED' && camera) {
+        const stopLineZ = upcomingIntersection.stopLineZ;
+        const frontBumperZ = carPos.z + car.CAR_DIMENSIONS.halfLength;
+        const realDistM = Math.max(0, Math.round(stopLineZ - frontBumperZ));
+        const sigWorld = new THREE.Vector3(CONFIG.LANES.leftCenterX, 4.6, stopLineZ + 0.5);
+        sigWorld.project(camera);
+        let screenBox = null;
+        if (sigWorld.z < 1.0 && Math.abs(sigWorld.x) < 1.3 && Math.abs(sigWorld.y) < 1.3) {
+          const cx = (sigWorld.x * 0.5 + 0.5) * w;
+          const cy = (-(sigWorld.y * 0.5) + 0.5) * h;
+          const scale = 32.0 / Math.max(8, realDistM);
+          const boxW = Math.max(36, Math.round(42 * scale));
+          const boxH = Math.max(60, Math.round(78 * scale));
+          screenBox = {
+            minX: Math.round(cx - boxW / 2),
+            minY: Math.round(cy - boxH / 2),
+            maxX: Math.round(cx + boxW / 2),
+            maxY: Math.round(cy + boxH / 2),
+            boxW,
+            boxH,
+            centerX: Math.round(cx),
+            centerY: Math.round(cy),
+            distanceM: realDistM,
+            type: 'RED_SIGNAL',
+            name: 'RED TRAFFIC SIGNAL',
+          };
+        }
+        hazardWorld = {
+          id: upcomingIntersection.id,
+          name: 'Red Traffic Signal',
+          type: 'red_signal',
+          position: { x: CONFIG.LANES.leftCenterX, y: 4.6, z: stopLineZ },
+          prevPosition: { x: CONFIG.LANES.leftCenterX, y: 4.6, z: stopLineZ },
+          velocity: { x: 0, z: 0 },
+          dimensions: { width: 4.2, height: 1.8, length: 0.6 },
+          collided: false,
+          active: true,
+          screenBox,
+        };
+      }
+    }
+
+    const vehicleState = {
+      carPos: { x: carPos.x, y: carPos.y, z: carPos.z },
+      prevCarPos: car.getPreviousPosition(),
       speedMs,
       speedKmh,
-      steering: input.steer,
-      throttle: input.throttle,
-      brake: input.brake,
-      seatbelt: car.getSeatbeltStatus(),
-      currentGear: car.getCurrentGear(),
-      engineRpm: car.getEngineRpm(),
-      cameraMode,
-    });
+      measuredDecelMs2: car.getMeasuredDecelMs2(),
+      hazardWorld,
+      upcomingIntersection,
+      eyesOpen: getCurrentEyesOpen(),
+      isPathClear: (minX, maxX, minZ, maxZ, excludeId) => hazards.isPathClear(minX, maxX, minZ, maxZ, excludeId),
+    };
 
-    scenarioState = scenarioEngine.update(effectiveDt > 0 ? effectiveDt : dt, gaze, input, w, h);
+    const prevScnState = scenarioEngine.getState();
+    scenarioState = scenarioEngine.update(effectiveDt, gaze, input, w, h, vehicleState);
 
-    if (gaze.valid) {
+    // Ensure upcoming signal stays forced RED when RED_SIGNAL alert is active
+    if (
+      effectiveDt > 0 &&
+      !prevScnState.isAlertActive &&
+      scenarioState.isAlertActive &&
+      scenarioState.activeScenario &&
+      scenarioState.activeScenario.policyType === 'RED_SIGNAL'
+    ) {
+      trafficLight.positionUpcomingIntersectionForScenario(carPos.z, 48, 'RED');
+    }
+
+    if (effectiveDt > 0 && gaze.valid) {
       hazards.checkGazeFixation(gaze.x, gaze.y, camera, w, h);
     }
 
     allHazards = hazards.getAllActiveHazards(camera, w, h, carPos.z);
     hazardDebug = hazards.getHazardDebugInfo(camera, w, h);
 
-    if (effectiveDt > 0) {
+    if (effectiveDt > 0 && Math.abs(speedKmh) >= 1.0) {
       voiceNavigator.update({
         carPos,
         speedKmh,
@@ -330,13 +427,19 @@ function animate() {
         allHazards,
         scenarioState,
       });
+    } else {
+      voiceNavigator.stop();
     }
-  } else if (isCarlaActive()) {
-    // Forward live W/A/S/D driving controls directly to CARLA / Unreal Engine
-    sendCarlaControl(input, !hud.isSimPlaying(), car.getCurrentGear() === 'R');
+  } else {
+    voiceNavigator.stop();
+    if (isCarlaActive()) {
+      // Forward live W/A/S/D driving controls directly to CARLA / Unreal Engine
+      sendCarlaControl(input, !hud.isSimPlaying(), car.getCurrentGear() === 'R');
+    }
   }
 
   hud.update({
+    dt: effectiveDt,
     speedKmh,
     speedMs,
     distanceM,

@@ -102,10 +102,42 @@ class VoiceNavigator {
   }
 
   /**
+   * Immediately stops any queued or active spoken road warning.
+   */
+  stop() {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      if (this.isSpeaking || window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        window.speechSynthesis.cancel();
+      }
+    }
+    this.isSpeaking = false;
+    this.currentUtterance = null;
+  }
+
+  /**
+   * Stops audio and clears announced hazard/sign history on simulation reset.
+   */
+  reset() {
+    this.stop();
+    this.announcedIds.clear();
+    this.announcedIntersections.clear();
+    this.lastAnnouncementTime = 0;
+  }
+
+  /**
    * Evaluates current road elements ahead of car and announces any new upcoming events.
+   * Does not speak when muted or when the vehicle is not actively driving.
    */
   update({ carPos, speedKmh, signsOverlay = [], upcomingIntersection = null, allHazards = [], scenarioState = null }) {
     if (this.isMuted) return;
+
+    // Never play or start driving audio warnings when stationary / not driving
+    if (Math.abs(speedKmh || 0) < 1.0) {
+      if (this.isSpeaking) {
+        this.stop();
+      }
+      return;
+    }
 
     const carZ = carPos ? carPos.z : 0;
 

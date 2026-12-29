@@ -61,10 +61,19 @@ import { esp32Haptics } from './esp32Haptics.js';
 import { geminiViva } from './geminiViva.js';
 import { scenarioEngine } from './scenarioEngine.js';
 import * as trafficSigns from './trafficSigns.js';
+import * as hazards from './hazards.js';
+import * as trafficLight from './trafficLight.js';
 import { voiceNavigator } from './voiceNavigator.js';
 import { indianTrafficRules } from './indianTrafficRules.js';
 
 let isPlaying = true;
+let isHazardWarningPaused = false;
+let isTestTimeUp = false;
+const TEST_DURATION_SECONDS = 45;
+let testElapsedSec = 0;
+let pendingMissedHazardTrial = null;
+let selectedMissedReason = '';
+let missedHazardReflections = [];
 let isManualControlActive = true;
 let testStartTime = performance.now();
 let eyePauseStartTime = 0;
@@ -208,9 +217,9 @@ export function init() {
               <svg viewBox="0 0 24 24" class="hdr-icon"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><polyline points="12 7 12 12 15 15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
             </div>
             <div class="metric-details">
-              <span class="metric-heading">DRIVING TIME</span>
+              <span class="metric-heading">TEST TIME LEFT</span>
               <div class="metric-stat-row">
-                <span id="hdr-driving-time" class="metric-big-num">02:34</span>
+                <span id="hdr-driving-time" class="metric-big-num">00:45</span>
               </div>
             </div>
           </div>
@@ -848,10 +857,10 @@ export function init() {
           <div class="progress-details">
             <div class="progress-label-row">
               <span>Driving Test Progress</span>
-              <span id="footer-test-timer" class="progress-time">0:00 / 10:00</span>
+              <span id="footer-test-timer" class="progress-time">0:00 / 0:45</span>
             </div>
             <div class="progress-track">
-              <div id="footer-test-progress-bar" class="progress-fill" style="width: 5%;"></div>
+              <div id="footer-test-progress-bar" class="progress-fill" style="width: 0%;"></div>
             </div>
           </div>
         </div>
@@ -1253,6 +1262,50 @@ export function init() {
               <button id="btn-calib-sample-now" class="calib-capture-btn">Capture Fixation (Space)</button>
               <button id="btn-calib-auto-cycle" class="calib-auto-btn">Auto-Step (1.2s)</button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- REAL-WORLD MISSED HAZARD SAFETY WARNING MODAL -->
+      <div id="hazard-warning-modal" class="gazedrive-modal-backdrop">
+        <div class="hw-modal-card">
+          <div class="hw-header">
+            <div class="hw-badge-icon">⚠️</div>
+            <div class="hw-header-text">
+              <div id="hw-severity-pill" class="hw-severity-pill">REAL-WORLD SAFETY WARNING · HAZARD MISSED</div>
+              <h2 id="hw-hazard-title" class="hw-title">Lead Vehicle Emergency Braking</h2>
+            </div>
+          </div>
+
+          <div id="hw-telemetry-strip" class="hw-telemetry-strip">
+            <div class="hw-stat"><span class="hw-stat-lbl">SPEED</span><span id="hw-stat-speed" class="hw-stat-val">0 → 0 km/h</span></div>
+            <div class="hw-stat"><span class="hw-stat-lbl">DECEL</span><span id="hw-stat-decel" class="hw-stat-val">0 m/s²</span></div>
+            <div class="hw-stat"><span class="hw-stat-lbl">REACTION</span><span id="hw-stat-reaction" class="hw-stat-val">None</span></div>
+            <div class="hw-stat"><span class="hw-stat-lbl">GAP / STATUS</span><span id="hw-stat-gap" class="hw-stat-val">—</span></div>
+            <div class="hw-stat"><span class="hw-stat-lbl">TEST LEFT</span><span id="hw-stat-timeleft" class="hw-stat-val">00:45</span></div>
+          </div>
+
+          <div class="hw-section">
+            <div class="hw-section-title">EXACTLY WHAT YOU MISSED</div>
+            <ul id="hw-missed-list" class="hw-missed-list"></ul>
+          </div>
+
+          <div class="hw-section hw-question-box">
+            <div class="hw-section-title">EXAMINER QUESTION</div>
+            <p id="hw-why-question" class="hw-why-question">Why didn't you brake or decelerate when the hazard appeared?</p>
+            <div class="hw-reason-chips" id="hw-reason-chips">
+              <button type="button" class="hw-chip" data-reason="Did not notice the hazard in time">Didn't notice in time</button>
+              <button type="button" class="hw-chip" data-reason="Distracted / looking away from road">Distracted / looked away</button>
+              <button type="button" class="hw-chip" data-reason="Braked too late / misjudged distance">Braked too late</button>
+              <button type="button" class="hw-chip" data-reason="Expected the hazard to move away">Thought it would move</button>
+              <button type="button" class="hw-chip" data-reason="Missed or confused controls [S / A / D]">Missed controls [S/A/D]</button>
+            </div>
+            <input id="hw-reason-input" type="text" class="hw-reason-input" placeholder="Optional: explain briefly why you missed this hazard..." />
+          </div>
+
+          <div class="hw-actions">
+            <span class="hw-hint">Continuing clears the blocked lane so you can complete the remaining test time.</span>
+            <button id="btn-hw-continue" class="hw-continue-btn">Continue Test →</button>
           </div>
         </div>
       </div>
@@ -1664,6 +1717,9 @@ function bindEvents() {
   if (btnSetReset) {
     btnSetReset.addEventListener('click', () => {
       car.reset();
+      hazards.resetHazards(0);
+      trafficLight.reset(0);
+      trafficSigns.reset(0);
       ruleEngine.reset();
       scenarioEngine.resetTrial();
       handleReset();
@@ -1992,6 +2048,7 @@ function bindEvents() {
 
   if (btnEndTest) {
     btnEndTest.addEventListener('click', () => {
+      voiceNavigator.stop();
       activeScorecardTab = 'PRACTICAL';
       openModal();
     });
@@ -2010,6 +2067,9 @@ function bindEvents() {
         openViva();
       } else {
         car.reset();
+        hazards.resetHazards(0);
+        trafficLight.reset(0);
+        trafficSigns.reset(0);
         ruleEngine.reset();
         scenarioEngine.resetTrial();
         handleReset();
@@ -2256,8 +2316,19 @@ function bindEvents() {
   }
 
   const openViva = () => {
+    voiceNavigator.stop();
     if (vivaModal) vivaModal.classList.add('active');
     renderFlashcardUI();
+  };
+
+  // Expose helper so 45-second test auto-completion opens Viva cleanly in Quiz Mode
+  window._openTrafficRulesVivaQuiz = () => {
+    if (indianTrafficRules.setMode) {
+      indianTrafficRules.setMode('QUIZ');
+    }
+    if (btnModeFlashcard) btnModeFlashcard.classList.remove('active');
+    if (btnModeQuiz) btnModeQuiz.classList.add('active');
+    openViva();
   };
 
   const closeViva = () => {
@@ -2361,28 +2432,194 @@ function bindEvents() {
     });
   }
 
+  // =========================================================================
+  // REAL-WORLD MISSED HAZARD WARNING MODAL ("Why didn't you...?" + Continue)
+  // =========================================================================
+  const hwModal = document.getElementById('hazard-warning-modal');
+  const btnHwContinue = document.getElementById('btn-hw-continue');
+  const hwReasonInput = document.getElementById('hw-reason-input');
+  const hwReasonChips = document.querySelectorAll('#hw-reason-chips .hw-chip');
+
+  hwReasonChips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      hwReasonChips.forEach((c) => c.classList.remove('selected'));
+      chip.classList.add('selected');
+      selectedMissedReason = chip.getAttribute('data-reason') || '';
+      if (hwReasonInput) hwReasonInput.value = selectedMissedReason;
+    });
+  });
+
+  const buildMissedHazardDetails = (trial) => {
+    const missed = [];
+    const hType = (trial.hazardType || '').toUpperCase();
+    const isCollision = trial.outcome === 'COLLISION' || trial.collided;
+    const noReaction = !trial.reactionInput || trial.reactionInput === 'NONE';
+    const gazeZoneEl = document.getElementById('lbl-gaze-focus-target');
+    const gazeZone = gazeZoneEl ? gazeZoneEl.textContent.trim() : '';
+
+    if (isCollision) {
+      missed.push(`Collision with <strong>${trial.scenarioName}</strong> (speed at onset: ${trial.initialSpeedKmh} km/h).`);
+    }
+    if (noReaction) {
+      missed.push('Forgot to apply the <strong>service brake [S]</strong> or decelerate before the deadline.');
+    } else if (trial.reactionInput === 'HANDBRAKE') {
+      missed.push('Pressed <strong>Handbrake [SPACE]</strong> instead of the required <strong>Service Brake [S]</strong>.');
+    } else if (trial.reactionInput === 'SWERVE_LEFT' || trial.reactionInput === 'SWERVE_RIGHT') {
+      if (trial.failureReason) missed.push(trial.failureReason);
+    } else if (trial.reactionInput === 'BRAKE' && trial.measuredDecelMs2 < 2.5 && trial.initialSpeedKmh > 5) {
+      missed.push(`Pressed brake, but did not decelerate enough (peak ${trial.measuredDecelMs2} m/s², speed: ${trial.initialSpeedKmh} → ${trial.speedAfterBrakingKmh} km/h).`);
+    } else if (trial.failureReason) {
+      missed.push(trial.failureReason);
+    }
+
+    if (trial.attentionOutcome === 'NOT_FIXATED') {
+      const gazeHint = gazeZone && gazeZone !== 'Road Ahead' ? ` — your gaze was on <strong>${gazeZone}</strong>` : '';
+      missed.push(`Eyes did not fixate on the hazard during the alert window${gazeHint}.`);
+    } else if (trial.firstFixationLatencyMs > 1200) {
+      missed.push(`Slow visual hazard detection: <strong>${trial.firstFixationLatencyMs} ms</strong> (must be ≤ 1200 ms).`);
+    }
+    if (trial.secondaryDwellMs > 0 && trial.secondaryDwellMs < 150) {
+      missed.push(`Insufficient gaze dwell on hazard: <strong>${trial.secondaryDwellMs} ms</strong> (must be ≥ 150 ms).`);
+    }
+
+    if (missed.length === 0) {
+      missed.push('Failed to safely slow down, stop, or maintain clearance before the hazard window ended.');
+    }
+
+    let whyQuestion = `Why didn't you brake or decelerate when "${trial.scenarioName}" appeared ahead?`;
+    if (hType === 'PEDESTRIAN') {
+      whyQuestion = isCollision
+        ? 'You hit a crossing pedestrian. Why didn\'t you brake and stop before the crosswalk?'
+        : 'Why didn\'t you brake and come to a safe stop for the crossing pedestrian?';
+    } else if (hType === 'VEHICLE') {
+      whyQuestion = isCollision
+        ? 'You collided with the lead vehicle. Why didn\'t you brake in time to keep a safe gap?'
+        : 'Why didn\'t you apply the brakes or decelerate when the lead vehicle suddenly stopped ahead?';
+    } else if (hType === 'CYCLIST') {
+      whyQuestion = 'Why didn\'t you slow down or safely clear the emerging cyclist?';
+    } else if (hType === 'MOTORCYCLE') {
+      whyQuestion = 'Why didn\'t you reduce speed and yield to the merging motorcycle?';
+    } else if (hType === 'OBSTACLE') {
+      whyQuestion = 'Why didn\'t you brake or steer into a clear lane around the road obstruction?';
+    } else if (hType === 'RED_SIGNAL') {
+      whyQuestion = 'Why didn\'t you brake and stop behind the red traffic signal stop line?';
+    }
+
+    return { missed, whyQuestion };
+  };
+
+  const openHazardWarningModal = (trial) => {
+    if (!hwModal || isTestTimeUp) return;
+    voiceNavigator.stop();
+    pendingMissedHazardTrial = trial;
+    selectedMissedReason = '';
+    isHazardWarningPaused = true;
+    hwReasonChips.forEach((c) => c.classList.remove('selected'));
+    if (hwReasonInput) hwReasonInput.value = '';
+
+    const isCollision = trial.outcome === 'COLLISION' || trial.collided;
+    const pill = document.getElementById('hw-severity-pill');
+    const title = document.getElementById('hw-hazard-title');
+    const speedEl = document.getElementById('hw-stat-speed');
+    const decelEl = document.getElementById('hw-stat-decel');
+    const reactEl = document.getElementById('hw-stat-reaction');
+    const gapEl = document.getElementById('hw-stat-gap');
+    const timeLeftEl = document.getElementById('hw-stat-timeleft');
+    const listEl = document.getElementById('hw-missed-list');
+    const qEl = document.getElementById('hw-why-question');
+
+    if (pill) {
+      pill.textContent = isCollision
+        ? 'COLLISION ALERT · REAL-WORLD IMPACT DETECTED'
+        : 'REAL-WORLD SAFETY WARNING · HAZARD MISSED';
+      pill.className = `hw-severity-pill ${isCollision ? 'critical' : 'warning'}`;
+    }
+    if (title) title.textContent = trial.scenarioName || 'Hazard Encounter';
+    if (speedEl) speedEl.textContent = `${trial.initialSpeedKmh} → ${trial.speedAfterBrakingKmh} km/h`;
+    if (decelEl) decelEl.textContent = `${trial.measuredDecelMs2} m/s²`;
+    if (reactEl) {
+      reactEl.textContent = trial.reactionTimeMs >= 0 && trial.reactionInput !== 'NONE'
+        ? `${trial.reactionInput} (${trial.reactionTimeMs} ms)`
+        : 'None';
+    }
+    if (gapEl) {
+      const gapLbl = gapEl.parentElement && gapEl.parentElement.querySelector('.hw-stat-lbl');
+      if (gapLbl) {
+        gapLbl.textContent = (trial.hazardType || '').toUpperCase() === 'RED_SIGNAL' ? 'STOP LINE DIST' : 'GAP / STATUS';
+      }
+      gapEl.textContent = isCollision
+        ? 'COLLISION'
+        : (trial.minGapM !== null && trial.minGapM !== undefined ? `${trial.minGapM} m` : 'Missed');
+    }
+    const remaining = Math.max(0, Math.ceil(TEST_DURATION_SECONDS - testElapsedSec));
+    if (timeLeftEl) {
+      timeLeftEl.textContent = `00:${String(remaining).padStart(2, '0')}`;
+    }
+
+    const { missed, whyQuestion } = buildMissedHazardDetails(trial);
+    if (listEl) listEl.innerHTML = missed.map((item) => `<li>${item}</li>`).join('');
+    if (qEl) qEl.textContent = whyQuestion;
+
+    hwModal.classList.add('active');
+  };
+
+  if (btnHwContinue) {
+    btnHwContinue.addEventListener('click', () => {
+      const answer = (hwReasonInput && hwReasonInput.value.trim()) || selectedMissedReason || 'No reason provided';
+      if (pendingMissedHazardTrial) {
+        missedHazardReflections.push({
+          scenarioId: pendingMissedHazardTrial.scenarioId,
+          scenarioName: pendingMissedHazardTrial.scenarioName,
+          outcome: pendingMissedHazardTrial.outcome,
+          answer,
+          timeSec: Math.round(testElapsedSec),
+        });
+        logEvent('MISSED_HAZARD_REFLECTION', {
+          scenario: pendingMissedHazardTrial.scenarioName,
+          outcome: pendingMissedHazardTrial.outcome,
+          reason: answer,
+        });
+        logRecentEvent('⚠️', `Missed ${pendingMissedHazardTrial.scenarioName}: "${answer}"`, 'High');
+      }
+
+      if (hwModal) hwModal.classList.remove('active');
+      pendingMissedHazardTrial = null;
+
+      // Clear any stopped/blocking vehicle out of the lane so player is NEVER stuck at 0 km/h
+      hazards.clearBlockingHazardsForContinue(car.getPosition());
+      scenarioEngine.advanceAfterWarning();
+      const nextSt = scenarioEngine.getState();
+      if (lblScenario && nextSt.activeScenario) {
+        lblScenario.textContent = nextSt.activeScenario.name;
+      }
+      isHazardWarningPaused = false;
+    });
+  }
+
   scenarioEngine.onTrialCompleted = (trial) => {
-    logRecentEvent('🏁', `Trial ${trial.scenarioName}: ${trial.outcome} (Fixation: ${trial.firstFixationLatencyMs}ms)`, 'High');
+    const fixLabel = trial.firstFixationLatencyMs >= 0 ? `${trial.firstFixationLatencyMs}ms` : 'Not fixated';
+    logRecentEvent('🏁', `Trial ${trial.scenarioName}: ${trial.outcome} (Fixation: ${fixLabel})`, 'High');
   };
 
   scenarioEngine.onAlertOnset = (scenario) => {
-    logRecentEvent('⚠️', `HAZARD ALERT ONSET: ${scenario.name} - Alert-to-Freeze window open`, 'High');
+    logRecentEvent('⚠️', `HAZARD ALERT ONSET: ${scenario.name} - Brake or respond now`, 'High');
   };
 
-  // Automatic Viva Summon upon Multi-Hazard Failures (2 to 3 hazard infractions)
+  scenarioEngine.onHazardMissedWarning = (trial) => {
+    openHazardWarningModal(trial);
+  };
+
+  // Report actual collided ambient hazard directly (never blame a different active scenario!)
+  hazards.setOnAmbientCollision((collisionTrial) => {
+    if (!isHazardWarningPaused && !isTestTimeUp) {
+      openHazardWarningModal(collisionTrial);
+    }
+  });
+
   scenarioEngine.onTestFailedDueToHazards = (failData) => {
-    logRecentEvent('🚨', `Test Disqualified: ${failData.failedOccurrences} hazard failures. Summoning Viva Examiner.`, 'High');
-    setTimeout(() => {
-      openViva({
-        isTestDisqualified: true,
-        totalOccurrences: failData.totalOccurrences,
-        failedOccurrences: failData.failedOccurrences,
-        scenarioName: failData.lastTrial ? failData.lastTrial.scenarioName : 'Emergency Hazard Encounter',
-        firstFixationLatencyMs: failData.lastTrial ? failData.lastTrial.firstFixationLatencyMs : 1450,
-        secondaryDwellMs: failData.lastTrial ? failData.lastTrial.secondaryDwellMs : 60,
-        outcome: 'COLLISION',
-      });
-    }, 700);
+    if (failData && failData.lastTrial) {
+      openHazardWarningModal(failData.lastTrial);
+    }
   };
 
   // Vision Mamba Neural Inspector Modal
@@ -2679,19 +2916,45 @@ export function update(data) {
     if (hdrDist) hdrDist.textContent = distVal;
   }
 
-  // 3. Driving Elapsed Time (Freezes when test is paused)
-  const elapsedSec = Math.max(0, Math.floor((performance.now() - testStartTime - totalPausedDurationMs) / 1000));
-  const m = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
-  const s = String(elapsedSec % 60).padStart(2, '0');
+  // 3. 45-Second Driving Test Countdown (driven strictly by effectiveDt so pause freezes timer!)
+  if (getRoadMode() === 'SIM' && !isTestTimeUp && typeof data.dt === 'number' && data.dt > 0) {
+    testElapsedSec = Math.min(TEST_DURATION_SECONDS, testElapsedSec + data.dt);
+  }
+  const elapsedSec = Math.floor(testElapsedSec);
+  const remainingSec = Math.max(0, Math.ceil(TEST_DURATION_SECONDS - testElapsedSec));
+  const remM = String(Math.floor(remainingSec / 60)).padStart(2, '0');
+  const remS = String(remainingSec % 60).padStart(2, '0');
+  const elM = String(Math.floor(elapsedSec / 60)).padStart(1, '0');
+  const elS = String(elapsedSec % 60).padStart(2, '0');
   const hdrTime = document.getElementById('hdr-driving-time');
   const footerTimer = document.getElementById('footer-test-timer');
-  if (hdrTime) hdrTime.textContent = `${m}:${s}`;
-  if (footerTimer) footerTimer.textContent = `${m}:${s} / 10:00`;
+  if (hdrTime) {
+    hdrTime.textContent = `${remM}:${remS}`;
+    hdrTime.style.color = remainingSec <= 10 ? '#ef4444' : '';
+  }
+  if (footerTimer) footerTimer.textContent = `${elM}:${elS} / 0:45`;
 
   const footerBar = document.getElementById('footer-test-progress-bar');
   if (footerBar) {
-    const pct = Math.min(100, Math.max(5, (elapsedSec / 600) * 100));
+    const pct = Math.min(100, Math.max(0, (testElapsedSec / TEST_DURATION_SECONDS) * 100));
     footerBar.style.width = `${pct}%`;
+  }
+
+  // Trigger Traffic Rules Viva automatically once the 45-second test finishes
+  if (getRoadMode() === 'SIM' && !isTestTimeUp && testElapsedSec >= TEST_DURATION_SECONDS) {
+    isTestTimeUp = true;
+    isHazardWarningPaused = false;
+    voiceNavigator.stop();
+    const hwModalEl = document.getElementById('hazard-warning-modal');
+    if (hwModalEl) hwModalEl.classList.remove('active');
+    logRecentEvent('📋', '45s driving test complete — Starting Traffic Rules Viva!', 'High');
+    logEvent('PRACTICAL_TEST_45S_COMPLETE', {
+      missedCount: missedHazardReflections.length,
+      reflections: missedHazardReflections,
+    });
+    if (typeof window._openTrafficRulesVivaQuiz === 'function') {
+      window._openTrafficRulesVivaQuiz();
+    }
   }
 
   // 4. Test Score & Circular Ring
@@ -3070,75 +3333,110 @@ export function renderDrivingTestScorecard() {
 
   // =========================================================================
   // TAB 2: PRACTICAL 3D DRIVING TELEMETRY & HAZARD REACTION EVALUATION
+  // Uses strictly GENUINE measured metrics (no fabricated fallback numbers).
+  // Separates Attention Evaluation from Physical Driving Response.
   // =========================================================================
   const scnState = scenarioEngine.getState();
   const calibState = gazeCalibration.getStatus();
 
-  const fixLatency = scnState.firstFixationLatencyMs || 420;
-  const dwell = scnState.secondaryDwellMs || 280;
-  const latencyPass = fixLatency <= 1200;
+  const hasFixation = scnState.firstFixationLatencyMs !== null && scnState.firstFixationLatencyMs !== undefined && scnState.firstFixationLatencyMs >= 0;
+  const fixLatency = hasFixation ? scnState.firstFixationLatencyMs : null;
+  const dwell = typeof scnState.secondaryDwellMs === 'number' ? scnState.secondaryDwellMs : 0;
+  const latencyPass = hasFixation && fixLatency <= 1200;
   const dwellPass = dwell >= 150;
   const isOutcomeSuccess = scnState.outcome === 'SUCCESS';
+  const isOutcomeCollision = scnState.outcome === 'COLLISION' || scnState.collided;
+  const isOutcomeFailed = scnState.outcome === 'FAILED';
+  const isOutcomePending = scnState.outcome === 'PENDING';
 
   const violations = ruleEngine.getViolations ? ruleEngine.getViolations() : [];
   const redLightCount = violations.filter((v) => v.type === 'RED_LIGHT_JUMP').length;
   const stopLineCount = violations.filter((v) => v.type === 'STOP_LINE_VIOLATION').length;
+  const collisionCount = violations.filter((v) => v.type === 'COLLISION').length;
   const zoneSpeedCount = violations.filter((v) => v.type === 'SPEEDING_IN_ZONE' || v.type === 'SPEEDING').length;
-  const signStats = trafficSigns.getSignPerceptionStats ? trafficSigns.getSignPerceptionStats() : { totalEncountered: 1, totalAcknowledged: 1, perceptionRatePct: 100 };
+  const wrongSideCount = violations.filter((v) => v.type === 'WRONG_SIDE_DRIVING').length;
+  const seatbeltCount = violations.filter((v) => v.type === 'SEATBELT_VIOLATION').length;
+  const signStats = trafficSigns.getSignPerceptionStats ? trafficSigns.getSignPerceptionStats() : { totalEncountered: 0, totalAcknowledged: 0, perceptionRatePct: 0 };
+
+  const reactionSummary = scnState.reactionTimeMs !== null && scnState.reactionTimeMs !== undefined && scnState.reactionTimeMs >= 0
+    ? `${scnState.reactionInput} at ${scnState.reactionTimeMs} ms`
+    : (scnState.reactionInput && scnState.reactionInput !== 'NONE' ? scnState.reactionInput : 'No valid reaction recorded');
+  const speedSummary = scnState.initialSpeedKmh > 0
+    ? `Speed: ${scnState.initialSpeedKmh} → ${scnState.speedAfterBrakingKmh} km/h · Peak Decel: ${scnState.measuredDecelMs2} m/s²`
+    : 'Awaiting moving hazard trial';
 
   const checks = [
     {
-      title: 'First-Fixation Latency (≤ 1200 ms)',
-      notes: `MediaPipe Iris gaze fixated in ${fixLatency} ms (${latencyPass ? 'Standard met ≤ 1200 ms' : 'Exceeded reaction threshold'})`,
-      points: latencyPass ? 20 : 5,
-      maxPoints: 20,
-      status: latencyPass ? 'PASS' : 'FAIL',
+      title: 'Attention: First-Fixation Latency (≤ 1200 ms)',
+      notes: hasFixation
+        ? `MediaPipe Iris gaze fixated in ${fixLatency} ms (${latencyPass ? 'Standard met ≤ 1200 ms' : 'Exceeded reaction threshold'})`
+        : 'Not fixated during active hazard window',
+      points: latencyPass ? 15 : 0,
+      maxPoints: 15,
+      status: hasFixation ? (latencyPass ? 'PASS' : 'FAIL') : (isOutcomePending ? 'PENDING' : 'FAIL'),
     },
     {
-      title: 'Secondary Gaze Dwell (≥ 150 ms)',
-      notes: `Hazard confirmation dwell time: ${dwell} ms (${dwellPass ? 'Threshold met ≥ 150 ms' : 'Inadequate dwell'})`,
-      points: dwellPass ? 15 : 4,
-      maxPoints: 15,
-      status: dwellPass ? 'PASS' : 'FAIL',
+      title: 'Attention: Secondary Gaze Dwell (≥ 150 ms)',
+      notes: dwell > 0
+        ? `Hazard confirmation dwell time: ${dwell} ms (${dwellPass ? 'Threshold met ≥ 150 ms' : 'Inadequate dwell'})`
+        : 'No sustained gaze dwell measured',
+      points: dwellPass ? 10 : 0,
+      maxPoints: 10,
+      status: dwellPass ? 'PASS' : (isOutcomePending ? 'PENDING' : 'FAIL'),
     },
     {
-      title: 'Alert-to-Freeze Reaction Window',
-      notes: `Defensive Input: ${scnState.reactionInput || 'BRAKE'} inside window · Outcome: ${scnState.outcome === 'COLLISION' ? 'COLLISION' : 'SUCCESS (Safe Stop)'}`,
-      points: isOutcomeSuccess ? 15 : 0,
+      title: 'Physical Driving Response & Hazard Avoidance',
+      notes: isOutcomePending
+        ? `State: ${scnState.state} · ${reactionSummary} · ${speedSummary}`
+        : `${reactionSummary} · ${speedSummary} · Outcome: ${scnState.outcome}${scnState.failureReason ? ` (${scnState.failureReason})` : ''}`,
+      points: isOutcomeSuccess ? 25 : 0,
+      maxPoints: 25,
+      status: isOutcomeSuccess ? 'PASS' : (isOutcomePending ? 'PENDING' : 'FAIL'),
+    },
+    {
+      title: 'Collision Safety & Clearance',
+      notes: collisionCount === 0 && !isOutcomeCollision
+        ? `0 collisions recorded${scnState.minGapM !== null ? ` · Min gap: ${scnState.minGapM} m` : ''}`
+        : `${Math.max(collisionCount, isOutcomeCollision ? 1 : 0)} collision event(s) detected`,
+      points: collisionCount === 0 && !isOutcomeCollision ? 15 : 0,
       maxPoints: 15,
-      status: isOutcomeSuccess ? 'PASS' : 'FAIL',
+      status: collisionCount === 0 && !isOutcomeCollision ? 'PASS' : 'FAIL',
     },
     {
       title: 'Traffic Signal & Stop Line Obedience',
       notes: redLightCount === 0 && stopLineCount === 0
         ? 'Perfect signal compliance · 0 red jumps, 0 stop line overruns'
         : `${redLightCount} RED signal jumps, ${stopLineCount} stop line overruns`,
-      points: redLightCount > 0 ? 0 : Math.max(0, 15 - stopLineCount * 5),
-      maxPoints: 15,
+      points: redLightCount > 0 ? 0 : Math.max(0, 10 - stopLineCount * 5),
+      maxPoints: 10,
       status: redLightCount === 0 ? (stopLineCount === 0 ? 'PASS' : 'WARN') : 'FAIL',
     },
     {
-      title: 'Speed Limit & "Go Slow" Zone Compliance',
-      notes: zoneSpeedCount === 0
-        ? 'Adhered strictly to School Zone (30 km/h) & Caution Limits'
-        : `${zoneSpeedCount} zone speeding infractions recorded`,
-      points: Math.max(0, 10 - zoneSpeedCount * 5),
+      title: 'Speed, Lane & Seatbelt Discipline',
+      notes: (zoneSpeedCount === 0 && wrongSideCount === 0 && seatbeltCount === 0)
+        ? 'Compliant with speed zones, LHT lane discipline, and seatbelt rules'
+        : `${zoneSpeedCount} speeding · ${wrongSideCount} wrong-side · ${seatbeltCount} seatbelt infraction(s)`,
+      points: Math.max(0, 10 - (zoneSpeedCount * 3 + wrongSideCount * 5 + seatbeltCount * 5)),
       maxPoints: 10,
-      status: zoneSpeedCount === 0 ? 'PASS' : 'WARN',
+      status: (zoneSpeedCount === 0 && wrongSideCount === 0 && seatbeltCount === 0) ? 'PASS' : 'WARN',
     },
     {
       title: 'Traffic Signboard Visual Perception',
-      notes: `Driver iris gaze fixated on ${signStats.totalAcknowledged} of ${signStats.totalEncountered} road signs (${signStats.perceptionRatePct}% recognized)`,
-      points: Math.round((signStats.perceptionRatePct / 100) * 10),
-      maxPoints: 10,
-      status: signStats.perceptionRatePct >= 50 ? 'PASS' : (signStats.perceptionRatePct >= 25 ? 'WARN' : 'FAIL'),
+      notes: signStats.totalEncountered > 0
+        ? `Fixated on ${signStats.totalAcknowledged} of ${signStats.totalEncountered} road signs (${signStats.perceptionRatePct}% recognized)`
+        : 'No road signs passed yet',
+      points: signStats.totalEncountered > 0 ? Math.round((signStats.perceptionRatePct / 100) * 5) : 0,
+      maxPoints: 5,
+      status: signStats.totalEncountered === 0 ? 'PENDING' : (signStats.perceptionRatePct >= 50 ? 'PASS' : 'WARN'),
     },
     {
       title: '9-Point Screen Gaze Calibration',
-      notes: `Iris 468/473 mapping verified · RMS Error: ${calibState.rmsErrorPx} px`,
-      points: 10,
-      maxPoints: 10,
-      status: 'PASS',
+      notes: calibState.isCalibrated && calibState.rmsErrorPx !== null
+        ? `Calibrated · Measured RMS Error: ${calibState.rmsErrorPx} px`
+        : 'Not yet calibrated (run 9-Point Calibration)',
+      points: calibState.isCalibrated ? 5 : 0,
+      maxPoints: 5,
+      status: calibState.isCalibrated ? 'PASS' : 'PENDING',
     },
     {
       title: 'Traffic Rules & Road Sign Viva Examination',
@@ -3150,9 +3448,9 @@ export function renderDrivingTestScorecard() {
       })(),
       points: (() => {
         const fc = indianTrafficRules.getScoreSummary();
-        return fc.answered > 0 ? Math.round(fc.scorePct * 0.1) : 0;
+        return fc.answered > 0 ? Math.round(fc.scorePct * 0.05) : 0;
       })(),
-      maxPoints: 10,
+      maxPoints: 5,
       status: (() => {
         const fc = indianTrafficRules.getScoreSummary();
         return fc.answered >= 1 && fc.isPassing ? 'PASS' : (fc.answered > 0 ? 'WARN' : 'PENDING');
@@ -3161,8 +3459,8 @@ export function renderDrivingTestScorecard() {
   ];
 
   let calculatedScore = checks.reduce((sum, c) => sum + c.points, 0);
-  if (!isOutcomeSuccess && scnState.outcome === 'COLLISION') {
-    calculatedScore = Math.min(calculatedScore, 45);
+  if (isOutcomeCollision || collisionCount > 0) {
+    calculatedScore = Math.min(calculatedScore, 40);
   }
   if (redLightCount > 0) {
     calculatedScore = Math.min(calculatedScore, 50);
@@ -3170,20 +3468,25 @@ export function renderDrivingTestScorecard() {
 
   const fcRes = indianTrafficRules.getScoreSummary();
   const isTheoryPass = fcRes.answered >= 1 ? fcRes.isPassing : true;
-  const isEligible = calculatedScore >= 75 && isOutcomeSuccess && redLightCount === 0 && isTheoryPass;
+  const isEligible = calculatedScore >= 75 && isOutcomeSuccess && !isOutcomeCollision && collisionCount === 0 && redLightCount === 0 && isTheoryPass;
   let verdict = 'IN PROGRESS / QUALIFYING';
   if (redLightCount > 0) {
     verdict = 'DISQUALIFIED / RED LIGHT JUMP';
-  } else if (scnState.outcome === 'COLLISION') {
+  } else if (isOutcomeCollision || collisionCount > 0) {
     verdict = 'FAILED / COLLISION RECORDED';
+  } else if (isOutcomeFailed) {
+    verdict = 'FAILED / UNSAFE HAZARD RESPONSE';
   } else if (fcRes.answered >= 1 && !isTheoryPass) {
     verdict = 'FAILED / TRAFFIC RULES VIVA RETEST REQUIRED';
   } else if (isEligible) {
     verdict = fcRes.answered >= 1 ? 'PASSED / LICENCE ENDORSED' : 'QUALIFYING (VIVA PENDING)';
   }
 
+  const eyesLabel = scnState.eyesOpenAvg !== null && scnState.eyesOpenAvg !== undefined
+    ? ` · Eyes Open Avg: ${scnState.eyesOpenAvg}%`
+    : '';
   if (titleEl) titleEl.textContent = 'OFFICIAL DRIVING SKILL TEST REPORT';
-  if (subtitleEl) subtitleEl.textContent = 'AI GAZE & HAZARD REACTION EVALUATION · CANDIDATE #402';
+  if (subtitleEl) subtitleEl.textContent = `CANDIDATE: ${scnState.candidateId || 'SESSION'} · STATE: ${scnState.state}${eyesLabel}`;
   if (verdictLabelEl) verdictLabelEl.textContent = 'Official Test Verdict';
 
   if (scoreEl) scoreEl.textContent = calculatedScore;
@@ -3247,7 +3550,16 @@ export function handleGearShift(gear) {
 }
 
 export function handleReset() {
+  voiceNavigator.reset();
   testStartTime = performance.now();
+  testElapsedSec = 0;
+  isHazardWarningPaused = false;
+  isTestTimeUp = false;
+  pendingMissedHazardTrial = null;
+  selectedMissedReason = '';
+  missedHazardReflections = [];
+  const hwModal = document.getElementById('hazard-warning-modal');
+  if (hwModal) hwModal.classList.remove('active');
   resetVideoDrivingState();
   resetCarsPassedCount();
   handleSeatbeltToggle(car.getSeatbeltStatus());
@@ -3262,7 +3574,7 @@ export function isSimPlaying() {
   const welcomeOpen = Boolean(wm && wm.classList.contains('active'));
   const ic = document.getElementById('inline-calib-overlay');
   const calibOpen = Boolean(ic && ic.style.display !== 'none');
-  return isPlaying && !isEyesCurrentlyPaused() && !onLanding && !welcomeOpen && !calibOpen;
+  return isPlaying && !isEyesCurrentlyPaused() && !isHazardWarningPaused && !isTestTimeUp && !onLanding && !welcomeOpen && !calibOpen;
 }
 
 export function toggleDebug() {

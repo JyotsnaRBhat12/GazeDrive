@@ -3,22 +3,33 @@
 
 import { logEvent } from './telemetry.js';
 import * as trafficLight from './trafficLight.js';
-import { getSeatbeltStatus, getCurrentGear, isEngineStalledStatus, getGearOverrevTimer } from './car.js';
+import { CONFIG } from './config.js';
+import {
+  getSeatbeltStatus,
+  getCurrentGear,
+  isEngineStalledStatus,
+  getGearOverrevTimer,
+  CAR_DIMENSIONS,
+} from './car.js';
 
 let violations = [];
 let violationCallbacks = [];
 let totalPenaltyPoints = 0;
 
-// Tracking state for debounce & continuity
-let wrongSideTimer = 0;
-let lastWrongSideViolationTime = 0;
-const WRONG_SIDE_DEBOUNCE_MS = 4000;
+// Simulation-only clock (freezes completely when paused!)
+let simTimeMs = 0;
 
-// Seatbelt & Gear evaluation timers
-let lastSeatbeltViolationTime = 0;
+// Tracking state for debounce & continuity (prevents duplicate penalties per continuous violation)
+let wrongSideTimer = 0;
+let wrongSideActive = false;
+let lastWrongSideViolationSimMs = -Infinity;
+
+let seatbeltViolationActive = false;
 let hasStallViolationTriggered = false;
-let lastOverrevViolationTime = 0;
-let lastZoneSpeedingTime = 0;
+let lastOverrevViolationSimMs = -Infinity;
+let zoneSpeedingActive = false;
+let boundaryViolationActive = false;
+let tailgatingActive = false;
 
 // Track intersection statuses to prevent duplicate triggering per pass
 const processedStopLines = new Set();
@@ -32,8 +43,16 @@ export function init() {
   violations = [];
   violationCallbacks = [];
   totalPenaltyPoints = 0;
+  simTimeMs = 0;
   wrongSideTimer = 0;
-  lastWrongSideViolationTime = 0;
+  wrongSideActive = false;
+  lastWrongSideViolationSimMs = -Infinity;
+  seatbeltViolationActive = false;
+  hasStallViolationTriggered = false;
+  lastOverrevViolationSimMs = -Infinity;
+  zoneSpeedingActive = false;
+  boundaryViolationActive = false;
+  tailgatingActive = false;
   processedStopLines.clear();
   processedRedLightJumps.clear();
 }
@@ -78,8 +97,8 @@ function emitViolation(violation) {
  * Records a formal traffic violation.
  */
 export function recordViolation(type, details = {}) {
-  const now = performance.now();
-  const id = `violation_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const now = simTimeMs;
+  const id = `violation_${Math.round(now)}_${Math.floor(Math.random() * 1000)}`;
 
   let title = 'Traffic Violation';
   let penaltyPoints = 10;
@@ -158,6 +177,18 @@ export function recordViolation(type, details = {}) {
       if (!description) description = `Did not yield right of way to crossing pedestrian at zebra crosswalk.`;
       break;
 
+    case 'ROAD_BOUNDARY_VIOLATION':
+      title = 'Road Boundary / Curb Excursion';
+      penaltyPoints = 10;
+      if (!description) description = `Vehicle left the marked carriageway and struck the curb boundary.`;
+      break;
+
+    case 'TAILGATING_VIOLATION':
+      title = 'Unsafe Following Distance';
+      penaltyPoints = 10;
+      if (!description) description = `Maintained unsafe bumper-to-bumper following distance behind lead vehicle.`;
+      break;
+
     default:
       title = details.title || 'Rule Infraction';
       penaltyPoints = details.penaltyPoints || 10;
@@ -182,26 +213,29 @@ export function recordViolation(type, details = {}) {
 
 /**
  * Checks rules every frame based on vehicle telemetry, intersections, and road markings.
+ * Strictly freezes when dt <= 0 (simulation paused).
  */
-export function update(dt, carPos, speedKmh, input, zoneLimit = 50, zoneName = 'Urban Zone') {
-  if (dt <= 0) return;
+export function update(dt, carPos, speedKmh, input, zoneLimit = 50, zoneName = 'Urban Zone', leadGapM = null) {
+  if (!dt || dt <= 0) return;
 
+  simTimeMs += dt * 1000;
   const speedMs = speedKmh / 3.6;
-  const now = performance.now();
 
-  // 0. EVALUATE SPEED ZONE COMPLIANCE ("GO SLOW" / "SPEED LIMIT 30" / SCHOOL ZONE)
+  // 0. EVALUATE SPEED ZONE COMPLIANCE (deduplicated per continuous speeding episode)
   if (speedKmh > zoneLimit + 5.0) {
-    if (now - lastZoneSpeedingTime > 5000) {
-      lastZoneSpeedingTime = now;
+    if (!zoneSpeedingActive) {
+      zoneSpeedingActive = true;
       recordViolation('SPEEDING_IN_ZONE', {
         speedKmh,
         position: { x: carPos.x, y: carPos.y, z: carPos.z },
         description: `Exceeded ${zoneName} limit! Drove at ${Math.round(speedKmh)} km/h (limit: ${zoneLimit} km/h).`,
       });
     }
+  } else if (speedKmh <= zoneLimit + 1.0) {
+    zoneSpeedingActive = false;
   }
 
-  // 1. EVALUATE TRAFFIC LIGHTS & STOP LINES
+  // 1. EVALUATE TRAFFIC LIGHTS & STOP LINES (using real front bumper Z!)
   const upcomingIntersection = trafficLight.getUpcomingIntersection(carPos.z);
   if (upcomingIntersection) {
     const interId = upcomingIntersection.id;
@@ -210,28 +244,26 @@ export function update(dt, carPos, speedKmh, input, zoneLimit = 50, zoneName = '
     const isRed = upcomingIntersection.state === 'RED';
     const isYellow = upcomingIntersection.state === 'YELLOW';
 
-    // Player car length is ~4.0m, front bumper is at carPos.z + 2.0
-    const frontBumperZ = carPos.z + 2.0;
+    // Shared real vehicle geometry: front bumper is at carPos.z + CAR_DIMENSIONS.halfLength
+    const frontBumperZ = carPos.z + CAR_DIMENSIONS.halfLength;
+    const rearBumperZ = carPos.z - CAR_DIMENSIONS.halfLength;
 
-    // A. STOP LINE VIOLATION:
-    // Car crossed the stop line while light is RED or late YELLOW
-    if ((isRed || isYellow) && frontBumperZ > stopLineZ && frontBumperZ < junctionZ + 5.0) {
+    // A. STOP LINE VIOLATION: Front bumper crosses stop line on RED or late YELLOW
+    if ((isRed || isYellow) && frontBumperZ > stopLineZ && rearBumperZ < junctionZ + 5.0) {
       if (!processedStopLines.has(interId) && !processedRedLightJumps.has(interId)) {
-        // If moving faster than 1.5 m/s or coming to rest over the line
-        if (speedMs > 1.5) {
+        if (speedMs > 1.0) {
           processedStopLines.add(interId);
           recordViolation('STOP_LINE_VIOLATION', {
             speedKmh,
             position: { x: carPos.x, y: carPos.y, z: carPos.z },
-            description: `Overran stop line on ${upcomingIntersection.state} signal (${Math.round(speedKmh)} km/h).`,
+            description: `Front bumper overran stop line on ${upcomingIntersection.state} signal (${Math.round(speedKmh)} km/h).`,
           });
         }
       }
     }
 
-    // B. RED LIGHT JUMP:
-    // Car entered the central junction box (z > junctionZ - 5) while signal is RED
-    if (isRed && frontBumperZ > junctionZ - 4.0 && frontBumperZ < junctionZ + 12.0) {
+    // B. RED LIGHT JUMP: Front bumper enters central junction box while signal is RED
+    if (isRed && frontBumperZ > junctionZ - 4.0 && rearBumperZ < junctionZ + 12.0) {
       if (!processedRedLightJumps.has(interId)) {
         processedRedLightJumps.add(interId);
         recordViolation('RED_LIGHT_JUMP', {
@@ -242,20 +274,20 @@ export function update(dt, carPos, speedKmh, input, zoneLimit = 50, zoneName = '
       }
     }
 
-    // Clean up processed IDs once car has cleared the intersection
-    if (carPos.z > junctionZ + 25.0) {
+    // Clean up processed IDs once rear bumper clears the intersection
+    if (rearBumperZ > junctionZ + 25.0) {
       processedStopLines.delete(interId);
       processedRedLightJumps.delete(interId);
     }
   }
 
-  // 2. EVALUATE WRONG-SIDE DRIVING (Indian Left-Hand Traffic standard)
-  // Looking down +Z: Screen LEFT lane is +X (center +2.2), Screen RIGHT (oncoming) lane is -X (center -2.2).
-  // Center divider is at x = 0. Driving into right/oncoming lane (x < -0.45) is wrong-side driving.
-  if (carPos.x < -0.45 && speedKmh > 6.0) {
+  // 2. EVALUATE WRONG-SIDE DRIVING (Indian Left-Hand Traffic: +X left lane, -X oncoming lane)
+  const wrongSideThreshold = (CONFIG.LANES && CONFIG.LANES.wrongSideThresholdX) || -0.45;
+  if (carPos.x < wrongSideThreshold && speedKmh > 6.0) {
     wrongSideTimer += dt;
-    if (wrongSideTimer > 1.8 && now - lastWrongSideViolationTime > 6000) {
-      lastWrongSideViolationTime = now;
+    if (wrongSideTimer > 1.5 && !wrongSideActive && simTimeMs - lastWrongSideViolationSimMs > 5000) {
+      wrongSideActive = true;
+      lastWrongSideViolationSimMs = simTimeMs;
       recordViolation('WRONG_SIDE_DRIVING', {
         speedKmh,
         position: { x: carPos.x, y: carPos.y, z: carPos.z },
@@ -263,25 +295,55 @@ export function update(dt, carPos, speedKmh, input, zoneLimit = 50, zoneName = '
       });
     }
   } else {
-    // Decay timer quickly when back in the left lane
     wrongSideTimer = Math.max(0, wrongSideTimer - dt * 2.5);
+    if (carPos.x >= -0.1) wrongSideActive = false;
   }
 
-  // 3. EVALUATE SEATBELT COMPLIANCE (Mandatory Pre-Drive Driving Test Rule)
-  // Vehicle in motion (> 2.5 km/h) without seatbelt fastened
+  // 3. EVALUATE ROAD BOUNDARY / CURB EXCURSION (deduplicated per excursion)
+  const roadBound = CONFIG.CAR.roadBoundsX;
+  if (Math.abs(carPos.x) >= roadBound - 0.05 && Math.abs(speedKmh) > 8.0) {
+    if (!boundaryViolationActive) {
+      boundaryViolationActive = true;
+      recordViolation('ROAD_BOUNDARY_VIOLATION', {
+        speedKmh,
+        position: { x: carPos.x, y: carPos.y, z: carPos.z },
+        description: `Vehicle drifted against the ${carPos.x > 0 ? 'left' : 'right'} road curb at ${Math.round(speedKmh)} km/h.`,
+      });
+    }
+  } else if (Math.abs(carPos.x) < roadBound - 0.35) {
+    boundaryViolationActive = false;
+  }
+
+  // 4. EVALUATE SAFE FOLLOWING DISTANCE (TAILGATING)
+  const safeGapM = (CONFIG.PHYSICS && CONFIG.PHYSICS.tailgatingWarnGapM) || 6.0;
+  if (leadGapM !== null && Number.isFinite(leadGapM) && leadGapM > 0 && leadGapM < safeGapM && speedKmh > 25.0) {
+    if (!tailgatingActive) {
+      tailgatingActive = true;
+      recordViolation('TAILGATING_VIOLATION', {
+        speedKmh,
+        position: { x: carPos.x, y: carPos.y, z: carPos.z },
+        description: `Unsafe following distance (${leadGapM.toFixed(1)} m) at ${Math.round(speedKmh)} km/h.`,
+      });
+    }
+  } else if (leadGapM === null || leadGapM >= safeGapM + 3.0 || speedKmh < 15.0) {
+    tailgatingActive = false;
+  }
+
+  // 5. EVALUATE SEATBELT COMPLIANCE (deduplicated per continuous unbuckled drive)
   if (Math.abs(speedKmh) > 2.5 && !getSeatbeltStatus()) {
-    if (now - lastSeatbeltViolationTime > 12000) {
-      lastSeatbeltViolationTime = now;
+    if (!seatbeltViolationActive) {
+      seatbeltViolationActive = true;
       recordViolation('SEATBELT_VIOLATION', {
         speedKmh,
         position: { x: carPos.x, y: carPos.y, z: carPos.z },
         description: `Vehicle driven at ${Math.round(speedKmh)} km/h without fastening seatbelt! Press [B] or click Seatbelt.`,
       });
     }
+  } else if (getSeatbeltStatus()) {
+    seatbeltViolationActive = false;
   }
 
-  // 4. EVALUATE TRANSMISSION & GEAR COMPLIANCE
-  // A. Engine Stall on High Gear Launch
+  // 6. EVALUATE TRANSMISSION & GEAR COMPLIANCE
   if (isEngineStalledStatus()) {
     if (!hasStallViolationTriggered) {
       hasStallViolationTriggered = true;
@@ -295,9 +357,8 @@ export function update(dt, carPos, speedKmh, input, zoneLimit = 50, zoneName = '
     hasStallViolationTriggered = false;
   }
 
-  // B. Prolonged Low-Gear Over-revving
-  if (getGearOverrevTimer() > 2.5 && now - lastOverrevViolationTime > 7000) {
-    lastOverrevViolationTime = now;
+  if (getGearOverrevTimer() > 2.5 && simTimeMs - lastOverrevViolationSimMs > 7000) {
+    lastOverrevViolationSimMs = simTimeMs;
     recordViolation('GEAR_OVERREV_VIOLATION', {
       speedKmh,
       position: { x: carPos.x, y: carPos.y, z: carPos.z },
@@ -410,12 +471,16 @@ export function getDrivingTestAssessment() {
 export function reset() {
   violations = [];
   totalPenaltyPoints = 0;
+  simTimeMs = 0;
   wrongSideTimer = 0;
-  lastWrongSideViolationTime = 0;
-  lastSeatbeltViolationTime = 0;
+  wrongSideActive = false;
+  lastWrongSideViolationSimMs = -Infinity;
+  seatbeltViolationActive = false;
   hasStallViolationTriggered = false;
-  lastOverrevViolationTime = 0;
-  lastZoneSpeedingTime = 0;
+  lastOverrevViolationSimMs = -Infinity;
+  zoneSpeedingActive = false;
+  boundaryViolationActive = false;
+  tailgatingActive = false;
   processedStopLines.clear();
   processedRedLightJumps.clear();
 }

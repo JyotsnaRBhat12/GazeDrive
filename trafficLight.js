@@ -64,8 +64,8 @@ function createIntersection(index, junctionZ) {
   group.add(leftCurb, rightCurb);
 
   // 3. Thick Solid White Stop Lines
-  // For Left-Hand Traffic (LHT):
-  // Approach lane is the LEFT lane (x: -4.4 to 0, center x = -2.2)
+  // For Left-Hand Traffic (LHT, looking down +Z):
+  // Approach lane is the LEFT lane (+X side: 0 to +4.4, center x = +2.2)
   const stopLineOffsetZ = -(crossRoadWidth / 2 + 2.5); // 9.5m before junction center
   const stopLineGeo = new THREE.BoxGeometry(4.2, 0.095, 0.6);
   const stopLineMat = new THREE.MeshStandardMaterial({
@@ -75,25 +75,25 @@ function createIntersection(index, junctionZ) {
     roughness: 0.4,
   });
 
-  // Approaching driver's stop line (Left Lane)
+  // Approaching driver's stop line (Left Lane: x = +2.2)
   const playerStopLine = new THREE.Mesh(stopLineGeo, stopLineMat);
-  playerStopLine.position.set(-2.2, 0.048, stopLineOffsetZ);
+  playerStopLine.position.set(CONFIG.LANES.leftCenterX, 0.048, stopLineOffsetZ);
   playerStopLine.receiveShadow = true;
   group.add(playerStopLine);
 
-  // Opposite approach stop line (Right Lane for oncoming traffic)
+  // Opposite approach stop line (Right Lane for oncoming traffic: x = -2.2)
   const oncomingStopLine = new THREE.Mesh(stopLineGeo, stopLineMat);
-  oncomingStopLine.position.set(2.2, 0.048, -stopLineOffsetZ);
+  oncomingStopLine.position.set(CONFIG.LANES.rightCenterX, 0.048, -stopLineOffsetZ);
   group.add(oncomingStopLine);
 
   // Stop Line Text / Transverse Marking Bar
   const transverseBarGeo = new THREE.BoxGeometry(4.2, 0.092, 0.2);
   const transverseMat = new THREE.MeshBasicMaterial({ color: 0xeeeeee });
   const transBar = new THREE.Mesh(transverseBarGeo, transverseMat);
-  transBar.position.set(-2.2, 0.049, stopLineOffsetZ - 1.2);
+  transBar.position.set(CONFIG.LANES.leftCenterX, 0.049, stopLineOffsetZ - 1.2);
   group.add(transBar);
 
-  // 4. Indian IRC-style Left-Hand Traffic Light Mast & Overhead Cantilever
+  // 4. Indian IRC-style Left-Hand Traffic Light Mast & Overhead Cantilever (Left sidewalk: +X)
   const metalMat = new THREE.MeshStandardMaterial({
     color: 0x242a35,
     metalness: 0.85,
@@ -101,23 +101,24 @@ function createIntersection(index, junctionZ) {
   });
 
   const poleHeight = 6.0;
+  const poleX = roadCfg.totalWidth / 2 + 1.2; // +5.6m (left sidewalk)
   const poleGeo = new THREE.CylinderGeometry(0.14, 0.18, poleHeight, 16);
   const poleMesh = new THREE.Mesh(poleGeo, metalMat);
-  poleMesh.position.set(-(roadCfg.totalWidth / 2 + 1.2), poleHeight / 2, stopLineOffsetZ + 0.5);
+  poleMesh.position.set(poleX, poleHeight / 2, stopLineOffsetZ + 0.5);
   poleMesh.castShadow = true;
   group.add(poleMesh);
 
-  // Cantilever Overhead Arm extending over Left Driving Lane
+  // Cantilever Overhead Arm extending inward (-X) over Left Driving Lane (+2.2)
   const armLength = 3.6;
   const armGeo = new THREE.CylinderGeometry(0.09, 0.09, armLength, 12);
   armGeo.rotateZ(Math.PI / 2);
   const armMesh = new THREE.Mesh(armGeo, metalMat);
-  armMesh.position.set(-(roadCfg.totalWidth / 2 + 1.2) + armLength / 2, poleHeight - 0.3, stopLineOffsetZ + 0.5);
+  armMesh.position.set(poleX - armLength / 2, poleHeight - 0.3, stopLineOffsetZ + 0.5);
   group.add(armMesh);
 
-  // 5. Overhead Signal Head Housing (Above Left Lane at x = -2.2)
+  // 5. Overhead Signal Head Housing (Above Player Left Lane at x = +2.2)
   const signalHeadGroup = new THREE.Group();
-  signalHeadGroup.position.set(-2.2, poleHeight - 0.7, stopLineOffsetZ + 0.5);
+  signalHeadGroup.position.set(CONFIG.LANES.leftCenterX, poleHeight - 0.7, stopLineOffsetZ + 0.5);
 
   // Yellow-bordered backplate
   const backplateGeo = new THREE.BoxGeometry(0.9, 2.1, 0.08);
@@ -186,10 +187,10 @@ function createIntersection(index, junctionZ) {
   signalPointLight.position.set(0, -0.2, 1.0);
   signalHeadGroup.add(signalPointLight);
 
-  // Secondary Kerbside Signal Head at driver eye height (x = -5.0, y = 2.4)
+  // Secondary Kerbside Signal Head at driver eye height on left sidewalk (x = +5.6, y = 2.5)
   const secondaryHead = signalHeadGroup.clone();
   secondaryHead.scale.set(0.65, 0.65, 0.65);
-  secondaryHead.position.set(-(roadCfg.totalWidth / 2 + 1.2), 2.5, stopLineOffsetZ + 0.5);
+  secondaryHead.position.set(poleX, 2.5, stopLineOffsetZ + 0.5);
   group.add(secondaryHead);
 
   group.add(signalHeadGroup);
@@ -257,6 +258,7 @@ function updateSignalVisuals(intersection) {
  * Steps traffic light cycle timers and recycles passed intersections forward.
  */
 export function update(dt, carPos) {
+  if (!dt || dt <= 0) return;
   const totalLength = NUM_INTERSECTIONS * INTERSECTION_SPACING;
 
   for (let i = 0; i < intersections.length; i++) {
@@ -333,6 +335,44 @@ export function forceLightState(index, state) {
     inter.state = state;
     updateSignalVisuals(inter);
   }
+}
+
+/**
+ * Positions the nearest upcoming intersection at a realistic visible distance ahead
+ * (e.g. 48m to stop line) and forces its signal state for the Red Signal scenario.
+ */
+export function positionUpcomingIntersectionForScenario(carZ, targetStopLineDistM = 48, state = 'RED') {
+  const upcoming = getUpcomingIntersection(carZ) || intersections[0];
+  if (!upcoming) return null;
+
+  const stopLineOffsetZ = -(14.0 / 2 + 2.5); // -9.5m before junction center
+  const desiredStopLineZ = carZ + targetStopLineDistM;
+  const desiredJunctionZ = desiredStopLineZ - stopLineOffsetZ;
+
+  // Only pull forward/align if it's currently too far (> 62m) or too close (< 18m)
+  const currentDist = upcoming.stopLineZ - carZ;
+  if (currentDist > 62 || currentDist < 18) {
+    upcoming.junctionZ = desiredJunctionZ;
+    upcoming.stopLineZ = desiredStopLineZ;
+    upcoming.group.position.z = desiredJunctionZ;
+  }
+
+  upcoming.isForced = true;
+  upcoming.state = state;
+  updateSignalVisuals(upcoming);
+  return upcoming;
+}
+
+/**
+ * Forces the nearest upcoming intersection signal to a specific state (used by Red Signal scenario).
+ */
+export function forceUpcomingSignalState(carZ, state) {
+  const upcoming = getUpcomingIntersection(carZ);
+  if (!upcoming) return null;
+  upcoming.isForced = true;
+  upcoming.state = state;
+  updateSignalVisuals(upcoming);
+  return upcoming;
 }
 
 /**

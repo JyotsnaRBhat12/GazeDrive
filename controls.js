@@ -150,6 +150,7 @@ export function update(dt) {
   currentInput.handbrake = lerp(currentInput.handbrake, targetHandbrake, Math.min(dt * brakeRate, 1.0));
   currentInput.steer = lerp(currentInput.steer, targetSteer, Math.min(dt * steerRate, 1.0));
 
+// GazeDrive Controls Module -> rawHandbrake added for exact edge detection
   const result = {
     throttle: currentInput.throttle,
     brake: currentInput.brake,
@@ -159,6 +160,7 @@ export function update(dt) {
     rawSteer: targetSteer,
     rawThrottle: targetThrottle,
     rawBrake: targetBrake,
+    rawHandbrake: targetHandbrake,
   };
 
   // Consume reset flag

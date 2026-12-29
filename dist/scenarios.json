@@ -1,7 +1,8 @@
 {
-  "version": "2.0.0",
-  "pipeline": "Offline YOLOv8 + Vision Mamba (SS2D) Pre-detection",
+  "version": "3.0.0",
+  "pipeline": "Offline YOLOv8 + Vision Mamba (SS2D) Pre-detection + World-Space Physics",
   "fps": 60,
+  "coordinateConvention": "LHT (+Z forward, +X left lane center +2.2m, -X oncoming lane center -2.2m)",
   "metricsCriteria": {
     "firstFixationLatencyMaxMs": 1200,
     "secondaryDwellMinMs": 150,
@@ -11,24 +12,32 @@
   "scenarios": [
     {
       "id": "SCN_01_PEDESTRIAN_CROSSING",
-      "name": "Urban Pedestrian Jaywalking Incident",
+      "name": "Urban Pedestrian Crossing",
       "difficulty": "Standard",
       "durationSeconds": 10.0,
       "totalFrames": 600,
-      "alertOnsetMs": 2400,
-      "alertOnsetFrame": 144,
-      "freezeWindowMs": 4800,
-      "freezeFrame": 288,
-      "allowedActions": ["BRAKE", "SWERVE_LEFT"],
-      "description": "Pedestrian steps from right curb into vehicle travel lane at 35m distance.",
+      "alertOnsetMs": 2200,
+      "alertOnsetFrame": 132,
+      "freezeWindowMs": 5200,
+      "freezeFrame": 312,
+      "allowedActions": ["BRAKE"],
+      "policyType": "PEDESTRIAN_CROSSING",
+      "description": "Pedestrian steps from left curb (+4.4m) into candidate travel lane (+2.2m). Brake and stop safely before the crossing path.",
       "hazardType": "PEDESTRIAN",
       "targetClass": "person",
+      "worldConfig": {
+        "initialDistanceM": 38,
+        "initialX": 4.4,
+        "targetX": -1.8,
+        "crossSpeedMs": 1.65,
+        "initialSpeedMs": 0
+      },
       "keyframes": [
-        { "frame": 144, "timeMs": 2400, "distanceM": 45, "box": { "x": 0.58, "y": 0.44, "w": 0.05, "h": 0.12 }, "conf": 0.89 },
-        { "frame": 180, "timeMs": 3000, "distanceM": 36, "box": { "x": 0.55, "y": 0.42, "w": 0.07, "h": 0.16 }, "conf": 0.94 },
-        { "frame": 216, "timeMs": 3600, "distanceM": 28, "box": { "x": 0.52, "y": 0.40, "w": 0.09, "h": 0.22 }, "conf": 0.96 },
-        { "frame": 252, "timeMs": 4200, "distanceM": 19, "box": { "x": 0.49, "y": 0.37, "w": 0.12, "h": 0.30 }, "conf": 0.98 },
-        { "frame": 288, "timeMs": 4800, "distanceM": 11, "box": { "x": 0.46, "y": 0.33, "w": 0.16, "h": 0.40 }, "conf": 0.99 }
+        { "frame": 132, "timeMs": 2200, "distanceM": 38, "box": { "x": 0.40, "y": 0.44, "w": 0.05, "h": 0.12 }, "conf": 0.89 },
+        { "frame": 180, "timeMs": 3000, "distanceM": 30, "box": { "x": 0.44, "y": 0.42, "w": 0.07, "h": 0.16 }, "conf": 0.94 },
+        { "frame": 228, "timeMs": 3800, "distanceM": 22, "box": { "x": 0.48, "y": 0.40, "w": 0.09, "h": 0.22 }, "conf": 0.96 },
+        { "frame": 270, "timeMs": 4500, "distanceM": 14, "box": { "x": 0.51, "y": 0.37, "w": 0.12, "h": 0.30 }, "conf": 0.98 },
+        { "frame": 312, "timeMs": 5200, "distanceM": 8,  "box": { "x": 0.53, "y": 0.34, "w": 0.16, "h": 0.38 }, "conf": 0.99 }
       ]
     },
     {
@@ -37,40 +46,167 @@
       "difficulty": "High",
       "durationSeconds": 10.0,
       "totalFrames": 600,
-      "alertOnsetMs": 3000,
-      "alertOnsetFrame": 180,
-      "freezeWindowMs": 5200,
-      "freezeFrame": 312,
+      "alertOnsetMs": 2400,
+      "alertOnsetFrame": 144,
+      "freezeWindowMs": 5600,
+      "freezeFrame": 336,
       "allowedActions": ["BRAKE"],
-      "description": "Preceding silver SUV abruptly anchors brakes due to debris in roadway.",
+      "policyType": "LEAD_VEHICLE_BRAKE",
+      "description": "Preceding lead SUV in the candidate's lane (+2.2m) abruptly applies emergency brakes. Brake and maintain safe following distance.",
       "hazardType": "VEHICLE",
       "targetClass": "car",
+      "worldConfig": {
+        "initialDistanceM": 34,
+        "initialX": 2.2,
+        "targetX": 2.2,
+        "cruiseSpeedMs": 12.0,
+        "decelMs2": 9.0,
+        "minSpeedMs": 0.0
+      },
       "keyframes": [
-        { "frame": 180, "timeMs": 3000, "distanceM": 42, "box": { "x": 0.48, "y": 0.46, "w": 0.10, "h": 0.14 }, "conf": 0.92 },
-        { "frame": 220, "timeMs": 3666, "distanceM": 32, "box": { "x": 0.47, "y": 0.44, "w": 0.14, "h": 0.20 }, "conf": 0.96 },
-        { "frame": 260, "timeMs": 4333, "distanceM": 21, "box": { "x": 0.45, "y": 0.41, "w": 0.20, "h": 0.28 }, "conf": 0.98 },
-        { "frame": 312, "timeMs": 5200, "distanceM": 12, "box": { "x": 0.43, "y": 0.38, "w": 0.28, "h": 0.38 }, "conf": 0.99 }
+        { "frame": 144, "timeMs": 2400, "distanceM": 34, "box": { "x": 0.50, "y": 0.46, "w": 0.10, "h": 0.14 }, "conf": 0.92 },
+        { "frame": 204, "timeMs": 3400, "distanceM": 26, "box": { "x": 0.50, "y": 0.44, "w": 0.14, "h": 0.20 }, "conf": 0.96 },
+        { "frame": 264, "timeMs": 4400, "distanceM": 18, "box": { "x": 0.50, "y": 0.41, "w": 0.20, "h": 0.28 }, "conf": 0.98 },
+        { "frame": 336, "timeMs": 5600, "distanceM": 10, "box": { "x": 0.50, "y": 0.38, "w": 0.28, "h": 0.38 }, "conf": 0.99 }
       ]
     },
     {
       "id": "SCN_03_INTERSECTION_CYCLIST",
-      "name": "Blind-Corner Cyclist Incursion",
+      "name": "Blind-Corner Cyclist Emerging",
       "difficulty": "Medium",
       "durationSeconds": 10.0,
       "totalFrames": 600,
       "alertOnsetMs": 2000,
       "alertOnsetFrame": 120,
-      "freezeWindowMs": 4400,
-      "freezeFrame": 264,
-      "allowedActions": ["SWERVE_LEFT", "BRAKE"],
-      "description": "Cyclist emerges from occluded building alleyway intersecting vehicle trajectory.",
+      "freezeWindowMs": 5000,
+      "freezeFrame": 300,
+      "allowedActions": ["BRAKE", "SWERVE_RIGHT"],
+      "policyType": "CYCLIST_EMERGING",
+      "description": "Cyclist emerges from left alleyway (+4.6m) into the candidate's lane (+2.2m). Brake or steer right only if adjacent lane is clear.",
       "hazardType": "CYCLIST",
       "targetClass": "bicycle",
+      "worldConfig": {
+        "initialDistanceM": 42,
+        "initialX": 4.6,
+        "targetX": 1.6,
+        "crossSpeedMs": 2.4,
+        "forwardSpeedMs": 3.0
+      },
       "keyframes": [
-        { "frame": 120, "timeMs": 2000, "distanceM": 48, "box": { "x": 0.62, "y": 0.45, "w": 0.05, "h": 0.11 }, "conf": 0.88 },
-        { "frame": 160, "timeMs": 2666, "distanceM": 38, "box": { "x": 0.58, "y": 0.43, "w": 0.08, "h": 0.16 }, "conf": 0.93 },
-        { "frame": 210, "timeMs": 3500, "distanceM": 26, "box": { "x": 0.53, "y": 0.41, "w": 0.11, "h": 0.23 }, "conf": 0.97 },
-        { "frame": 264, "timeMs": 4400, "distanceM": 14, "box": { "x": 0.48, "y": 0.38, "w": 0.15, "h": 0.32 }, "conf": 0.99 }
+        { "frame": 120, "timeMs": 2000, "distanceM": 42, "box": { "x": 0.38, "y": 0.45, "w": 0.05, "h": 0.11 }, "conf": 0.88 },
+        { "frame": 180, "timeMs": 3000, "distanceM": 33, "box": { "x": 0.42, "y": 0.43, "w": 0.08, "h": 0.16 }, "conf": 0.93 },
+        { "frame": 240, "timeMs": 4000, "distanceM": 23, "box": { "x": 0.47, "y": 0.41, "w": 0.11, "h": 0.23 }, "conf": 0.97 },
+        { "frame": 300, "timeMs": 5000, "distanceM": 13, "box": { "x": 0.50, "y": 0.38, "w": 0.15, "h": 0.32 }, "conf": 0.99 }
+      ]
+    },
+    {
+      "id": "SCN_04_MOTORCYCLE_MERGE",
+      "name": "Motorcycle Lane Merge",
+      "difficulty": "Medium",
+      "durationSeconds": 10.0,
+      "totalFrames": 600,
+      "alertOnsetMs": 2200,
+      "alertOnsetFrame": 132,
+      "freezeWindowMs": 5200,
+      "freezeFrame": 312,
+      "allowedActions": ["BRAKE"],
+      "policyType": "MOTORCYCLE_MERGE",
+      "description": "Motorcycle merges laterally from adjacent lane (-1.4m) into candidate lane (+2.2m). Reduce speed and yield safe clearance.",
+      "hazardType": "MOTORCYCLE",
+      "targetClass": "motorcycle",
+      "worldConfig": {
+        "initialDistanceM": 36,
+        "initialX": -1.4,
+        "targetX": 2.2,
+        "crossSpeedMs": 2.2,
+        "forwardSpeedMs": 6.5
+      },
+      "keyframes": [
+        { "frame": 132, "timeMs": 2200, "distanceM": 36, "box": { "x": 0.62, "y": 0.46, "w": 0.06, "h": 0.12 }, "conf": 0.91 },
+        { "frame": 210, "timeMs": 3500, "distanceM": 26, "box": { "x": 0.56, "y": 0.43, "w": 0.09, "h": 0.18 }, "conf": 0.95 },
+        { "frame": 312, "timeMs": 5200, "distanceM": 14, "box": { "x": 0.50, "y": 0.40, "w": 0.13, "h": 0.26 }, "conf": 0.98 }
+      ]
+    },
+    {
+      "id": "SCN_05_ROAD_OBSTRUCTION",
+      "name": "Sudden Roadway Obstruction",
+      "difficulty": "High",
+      "durationSeconds": 10.0,
+      "totalFrames": 600,
+      "alertOnsetMs": 2000,
+      "alertOnsetFrame": 120,
+      "freezeWindowMs": 5200,
+      "freezeFrame": 312,
+      "allowedActions": ["BRAKE", "SWERVE_RIGHT"],
+      "policyType": "ROAD_OBSTRUCTION",
+      "description": "Construction barrier blocks the candidate's lane (+2.2m). Brake safely to a stop or steer right only if the adjacent path is clear.",
+      "hazardType": "OBSTACLE",
+      "targetClass": "barrier",
+      "worldConfig": {
+        "initialDistanceM": 44,
+        "initialX": 2.2,
+        "targetX": 2.2,
+        "forwardSpeedMs": 0
+      },
+      "keyframes": [
+        { "frame": 120, "timeMs": 2000, "distanceM": 44, "box": { "x": 0.50, "y": 0.48, "w": 0.10, "h": 0.09 }, "conf": 0.94 },
+        { "frame": 216, "timeMs": 3600, "distanceM": 28, "box": { "x": 0.50, "y": 0.47, "w": 0.16, "h": 0.13 }, "conf": 0.97 },
+        { "frame": 312, "timeMs": 5200, "distanceM": 12, "box": { "x": 0.50, "y": 0.45, "w": 0.24, "h": 0.18 }, "conf": 0.99 }
+      ]
+    },
+    {
+      "id": "SCN_06_BLIND_CORNER_PEDESTRIAN",
+      "name": "Blind-Corner Pedestrian Step-Out",
+      "difficulty": "High",
+      "durationSeconds": 10.0,
+      "totalFrames": 600,
+      "alertOnsetMs": 2200,
+      "alertOnsetFrame": 132,
+      "freezeWindowMs": 4800,
+      "freezeFrame": 288,
+      "allowedActions": ["BRAKE"],
+      "policyType": "BLIND_CORNER_PEDESTRIAN",
+      "description": "Pedestrian emerges abruptly from occluded left edge (+4.0m) into candidate path (+2.2m). Immediate braking and clearance required.",
+      "hazardType": "PEDESTRIAN",
+      "targetClass": "person",
+      "worldConfig": {
+        "initialDistanceM": 30,
+        "initialX": 4.0,
+        "targetX": 0.5,
+        "crossSpeedMs": 2.1,
+        "initialSpeedMs": 0
+      },
+      "keyframes": [
+        { "frame": 132, "timeMs": 2200, "distanceM": 30, "box": { "x": 0.41, "y": 0.44, "w": 0.06, "h": 0.14 }, "conf": 0.87 },
+        { "frame": 210, "timeMs": 3500, "distanceM": 20, "box": { "x": 0.47, "y": 0.41, "w": 0.10, "h": 0.24 }, "conf": 0.95 },
+        { "frame": 288, "timeMs": 4800, "distanceM": 10, "box": { "x": 0.52, "y": 0.37, "w": 0.15, "h": 0.36 }, "conf": 0.99 }
+      ]
+    },
+    {
+      "id": "SCN_07_RED_SIGNAL_STOP",
+      "name": "Red Traffic Signal Stop Compliance",
+      "difficulty": "Standard",
+      "durationSeconds": 10.0,
+      "totalFrames": 600,
+      "alertOnsetMs": 1500,
+      "alertOnsetFrame": 90,
+      "freezeWindowMs": 7000,
+      "freezeFrame": 420,
+      "allowedActions": ["BRAKE"],
+      "policyType": "RED_SIGNAL",
+      "description": "Upcoming traffic signal turns RED. Bring the vehicle to a complete stop behind the solid white stop line.",
+      "hazardType": "RED_SIGNAL",
+      "targetClass": "traffic_light",
+      "worldConfig": {
+        "initialDistanceM": 55,
+        "initialX": 2.2,
+        "targetX": 2.2,
+        "forwardSpeedMs": 0
+      },
+      "keyframes": [
+        { "frame": 90,  "timeMs": 1500, "distanceM": 55, "box": { "x": 0.50, "y": 0.28, "w": 0.06, "h": 0.12 }, "conf": 0.95 },
+        { "frame": 250, "timeMs": 4166, "distanceM": 30, "box": { "x": 0.50, "y": 0.24, "w": 0.08, "h": 0.16 }, "conf": 0.97 },
+        { "frame": 420, "timeMs": 7000, "distanceM": 10, "box": { "x": 0.50, "y": 0.20, "w": 0.10, "h": 0.20 }, "conf": 0.99 }
       ]
     }
   ]
