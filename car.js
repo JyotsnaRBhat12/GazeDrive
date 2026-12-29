@@ -696,6 +696,7 @@ export function update(dt, input) {
   if (position.x > carCfg.roadBoundsX) position.x = carCfg.roadBoundsX;
 
   position.z += speed * dt;
+  if (position.z < -8) position.z = -8;
   carGroup.position.copy(position);
 
   // 3. Visual Wheel Rotations & Dynamic Interior Steering Wheel Turn
@@ -775,7 +776,7 @@ export function update(dt, input) {
 
 export function applyCollisionImpact() {
   speed = Math.max(0, speed * 0.15); // Drop speed dramatically on crash
-  position.z -= 0.4; // Minor recoil setback
+  position.z = Math.max(0, position.z - 0.4); // Minor recoil setback without clipping behind road start
   currentPitch = -0.15; // Visual bonnet dip on crash
 }
 

@@ -132,20 +132,18 @@ class VoiceNavigator {
       }
     }
 
-    // 2. HIGH-PRIORITY: Check Critical Road Hazards within 55m
+    // 2. HIGH-PRIORITY: Skip ambient traffic spam; sequential 3D scenario cues are spoken directly on activation.
+    // Only announce active pedestrian / obstacle hazards that are genuinely close ahead and not already handled by scenario cue.
     for (const h of allHazards) {
-      if (h.distanceM > 8 && h.distanceM < 50) {
+      if (h.id === 'traffic_oncoming_sedan' || h.id === 'traffic_lead_sedan' || h.id === 'traffic_right_suv') continue;
+      if (h.distanceM > 8 && h.distanceM < 45) {
         const hazardKey = `hazard_${h.id || h.name}_${Math.floor(carZ / 250)}`;
         if (!this.announcedIds.has(hazardKey)) {
           this.announcedIds.add(hazardKey);
           let phrase = '';
           const isPed = h.type === 'PEDESTRIAN' || (h.name && h.name.includes('Pedestrian'));
-          const isCar = h.type === 'VEHICLE' || (h.name && (h.name.includes('Car') || h.name.includes('Sedan') || h.name.includes('SUV')));
-
           if (isPed) {
-            phrase = 'Caution: Pedestrian near roadway ahead.';
-          } else if (isCar && h.distanceM < 38) {
-            phrase = 'Traffic slowing ahead.';
+            phrase = 'Caution: Pedestrian crossing ahead.';
           } else if (h.type === 'obstacle' || (h.name && (h.name.includes('Cone') || h.name.includes('Barrier')))) {
             phrase = 'Work zone ahead. Watch for obstacles.';
           }

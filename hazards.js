@@ -16,7 +16,203 @@ let sceneRef = null;
 let collisionsCount = 0;
 let hazardsAvoidedCount = 0;
 let lastCollisionTime = 0;
-const COLLISION_COOLDOWN_MS = 1500;
+const COLLISION_COOLDOWN_MS = 1800;
+
+// Sequential 5-Scenario 3D Driving Course (Indian LHT: player lane = +2.2, oncoming = -2.2)
+const SIM_SCENARIO_SEQUENCE = [
+  {
+    id: 'pedestrian_crossing_1',
+    name: 'Crossing Pedestrian',
+    hazardType: 'PEDESTRIAN',
+    requiredAction: 'BRAKE',
+    spawnDist: 44,
+    triggerDist: 38,
+    voiceCue: 'Pedestrian crossing ahead. Slow down and yield.',
+  },
+  {
+    id: 'traffic_lead_sedan',
+    name: 'Emergency Braking Car',
+    hazardType: 'VEHICLE_AHEAD',
+    requiredAction: 'BRAKE_OR_STEER',
+    spawnDist: 46,
+    triggerDist: 38,
+    voiceCue: 'Vehicle braking abruptly ahead in your lane.',
+  },
+  {
+    id: 'construction_barrier',
+    name: 'Road Construction Barrier',
+    hazardType: 'BARRIER',
+    requiredAction: 'BRAKE_OR_STEER',
+    spawnDist: 48,
+    triggerDist: 38,
+    voiceCue: 'Road construction barrier blocking your lane.',
+  },
+  {
+    id: 'scenario_cyclist',
+    name: 'Blind-Corner Cyclist',
+    hazardType: 'CYCLIST',
+    requiredAction: 'BRAKE_OR_STEER',
+    spawnDist: 46,
+    triggerDist: 38,
+    voiceCue: 'Cyclist entering your lane ahead.',
+  },
+  {
+    id: 'construction_cones',
+    name: 'Traffic Cones Work Zone',
+    hazardType: 'CONES',
+    requiredAction: 'BRAKE_OR_STEER',
+    spawnDist: 46,
+    triggerDist: 38,
+    voiceCue: 'Traffic cones ahead in your lane.',
+  },
+];
+
+let simScenarioIndex = 0;
+let simScenarioCompletedCount = 0;
+let simScenarioAnnouncedIdx = -1;
+let simScenarioCourseDone = false;
+
+// 3D Sim Hazard Reaction Challenge State
+let activeSimChallenge = null;
+let lastSimChallengeEndTime = 0;
+const SIM_CHALLENGE_COOLDOWN_MS = 2200;
+const SIM_REACTION_WINDOW_MS = 3400;
+const warnedCooldownById = new Map();
+let simCallbacks = {
+  onScenarioActivated: null,
+  onWarningStart: null,
+  onWarningUpdate: null,
+  onWarningClear: null,
+  onHazardResolved: null,
+  onHazardFailure: null,
+  onAllScenariosDone: null,
+};
+
+export function setSimHazardCallbacks(callbacks = {}) {
+  simCallbacks = {
+    onScenarioActivated: callbacks.onScenarioActivated || null,
+    onWarningStart: callbacks.onWarningStart || null,
+    onWarningUpdate: callbacks.onWarningUpdate || null,
+    onWarningClear: callbacks.onWarningClear || null,
+    onHazardResolved: callbacks.onHazardResolved || null,
+    onHazardFailure: callbacks.onHazardFailure || null,
+    onAllScenariosDone: callbacks.onAllScenariosDone || null,
+  };
+}
+
+export function getActiveSimScenarioInfo() {
+  const scn = SIM_SCENARIO_SEQUENCE[simScenarioIndex] || null;
+  return {
+    index: simScenarioIndex + 1,
+    total: SIM_SCENARIO_SEQUENCE.length,
+    completed: simScenarioCompletedCount,
+    done: simScenarioCourseDone,
+    scenario: scn,
+  };
+}
+
+function hideAllCourseHazards() {
+  const courseIds = new Set(SIM_SCENARIO_SEQUENCE.map((s) => s.id));
+  registeredHazards.forEach((h) => {
+    if (courseIds.has(h.id) && h.mesh) {
+      h.mesh.visible = false;
+      h.active = false;
+    }
+  });
+  if (scenarioCarObj) scenarioCarObj.mesh.visible = false;
+  if (scenarioPedMesh) scenarioPedMesh.visible = false;
+  if (scenarioCyclistMesh) scenarioCyclistMesh.visible = false;
+}
+
+function spawnActiveSimScenario(carZ = 0) {
+  hideAllCourseHazards();
+  if (simScenarioIndex >= SIM_SCENARIO_SEQUENCE.length) {
+    simScenarioCourseDone = true;
+    if (simCallbacks.onAllScenariosDone) {
+      simCallbacks.onAllScenariosDone({
+        completed: simScenarioCompletedCount,
+        total: SIM_SCENARIO_SEQUENCE.length,
+      });
+    }
+    return;
+  }
+
+  const scn = SIM_SCENARIO_SEQUENCE[simScenarioIndex];
+  const spawnZ = carZ + scn.spawnDist;
+
+  if (scn.id === 'scenario_cyclist') {
+    if (scenarioHazardGroup) scenarioHazardGroup.visible = true;
+    if (scenarioCyclistMesh) {
+      scenarioCyclistMesh.visible = true;
+      scenarioCyclistMesh.position.set(4.1, 0, spawnZ);
+    }
+    return;
+  }
+
+  const h = registeredHazards.find((item) => item.id === scn.id);
+  if (!h || !h.mesh) return;
+
+  h.mesh.visible = true;
+  h.active = true;
+  h.triggered = true;
+  h.collided = false;
+  h.passedSafely = false;
+  h.spottedByDriver = false;
+  h.reactionTimeMs = 0;
+  h.spawnTimeMs = performance.now();
+
+  if (scn.id === 'pedestrian_crossing_1') {
+    h.mesh.position.set(4.2, 0, spawnZ);
+    h.speed = -1.45; // Walks from left kerb into player's lane (+2.2)
+  } else if (scn.id === 'traffic_lead_sedan') {
+    h.mesh.position.set(2.2, 0, spawnZ);
+    h.speed = 4.5; // Slow braking car right in player's lane!
+    if (h.setBraking) h.setBraking(true);
+  } else if (scn.id === 'construction_barrier') {
+    h.mesh.position.set(2.2, 0, spawnZ);
+    h.laneX = 2.2;
+  } else if (scn.id === 'construction_cones') {
+    h.mesh.position.set(2.2, 0, spawnZ);
+    h.laneX = 2.2;
+  }
+}
+
+function advanceToNextSimScenario(carZ = 0) {
+  activeSimChallenge = null;
+  lastSimChallengeEndTime = performance.now();
+  simScenarioAnnouncedIdx = -1;
+  simScenarioCompletedCount++;
+  simScenarioIndex++;
+  if (simCallbacks.onWarningClear) simCallbacks.onWarningClear();
+  spawnActiveSimScenario(carZ);
+}
+
+/**
+ * Clears a collided/missed hazard AND immediately advances the 3D driving course
+ * to the next distinct scenario so resuming never repeats the same hazard.
+ */
+export function clearCollidedHazard(hazardId, carZ = 0) {
+  if (!hazardId) return;
+
+  // Ambient oncoming car hit (wrong-side driving) -> simply push it safely ahead
+  if (hazardId === 'traffic_oncoming_sedan') {
+    const h = registeredHazards.find((item) => item.id === 'traffic_oncoming_sedan');
+    if (h && h.mesh) {
+      h.collided = false;
+      h.mesh.position.set(-2.2, 0, carZ + 95);
+    }
+    warnedCooldownById.set(hazardId, performance.now() + 5000);
+    return;
+  }
+
+  const activeScn = SIM_SCENARIO_SEQUENCE[simScenarioIndex];
+  if (activeScn && hazardId === activeScn.id) {
+    advanceToNextSimScenario(carZ);
+    return;
+  }
+
+  warnedCooldownById.set(hazardId, performance.now() + 4000);
+}
 
 // Dedicated 3D Scenario Hazard Group (synchronized with offline scenarios.json)
 let scenarioHazardGroup = null;
@@ -413,26 +609,26 @@ export function init(scene) {
   scenarioCyclistMesh.visible = false;
   scene.add(scenarioHazardGroup);
 
-  // 2. AMBIENT HAZARD 1: Lead Red Sports Car in Player's Lane (x = -2.2)
-  // Cruising ~26m ahead of the player, perfectly visible through the windshield!
-  const leadCarObj = createTrafficCarMesh({ color: 0xdc2626, isOncoming: false, isBraking: false });
-  leadCarObj.mesh.position.set(-2.2, 0, 26);
+  // 2. SCENARIO 2: Lead Red Sports Car (Emergency Braking Vehicle in player lane x = +2.2)
+  const leadCarObj = createTrafficCarMesh({ color: 0xdc2626, isOncoming: false, isBraking: true });
+  leadCarObj.mesh.position.set(2.2, 0, 46);
+  leadCarObj.mesh.visible = false;
   registerHazard({
     id: 'traffic_lead_sedan',
-    name: 'Lead Red Sports Car',
+    name: 'Emergency Braking Car',
     type: 'vehicle',
     mesh: leadCarObj.mesh,
     setBraking: leadCarObj.setBraking,
     spawnDistance: 70,
-    speed: 10.0,
-    laneX: -2.2,
+    speed: 4.5,
+    laneX: 2.2,
     updateFn: updateLeadVehicle,
   });
 
-  // 3. AMBIENT HAZARD 2: Oncoming Black Executive Sedan in Right Lane (x = 2.2)
-  // Drives TOWARDS the player with bright headlights shining, passing by on the right!
+  // 3. AMBIENT TRAFFIC: Oncoming Black Executive Sedan strictly in OPPOSITE lane (x = -2.2, Indian LHT!)
+  // Sweeps harmlessly past on the driver's RIGHT side unless the driver swerves onto the wrong side.
   const oncomingCarObj = createTrafficCarMesh({ color: 0x18181b, isOncoming: true, isBraking: false });
-  oncomingCarObj.mesh.position.set(2.2, 0, 85);
+  oncomingCarObj.mesh.position.set(-2.2, 0, 88);
   registerHazard({
     id: 'traffic_oncoming_sedan',
     name: 'Oncoming Black Executive Sedan',
@@ -440,56 +636,59 @@ export function init(scene) {
     mesh: oncomingCarObj.mesh,
     setBraking: oncomingCarObj.setBraking,
     spawnDistance: 80,
-    speed: -13.5,
-    laneX: 2.2,
+    speed: -12.5,
+    laneX: -2.2,
     updateFn: updateOncomingVehicle,
   });
 
-  // 4. AMBIENT HAZARD 3: Crossing Pedestrian (Left to Right at Zebra Crossing)
+  // 4. SCENARIO 1: Crossing Pedestrian (Left kerb -> across player lane)
   const ped1Mesh = createPedestrianMesh(0xffa500);
-  ped1Mesh.position.set(-4.2, 0, 65);
+  ped1Mesh.position.set(4.2, 0, 44);
   registerHazard({
     id: 'pedestrian_crossing_1',
-    name: 'Crossing Pedestrian Hazard',
+    name: 'Crossing Pedestrian',
     type: 'pedestrian',
     mesh: ped1Mesh,
     spawnDistance: 60,
-    speed: 1.6,
+    speed: -1.45,
     updateFn: updateCrossingPedestrian,
   });
 
-  // 5. AMBIENT HAZARD 4: Modern White SUV in Right Lane (x = 2.2)
+  // 5. Ambient Right-Lane SUV (kept hidden during structured 5-scenario course to avoid visual clutter)
   const rightSuvObj = createTrafficCarMesh({ color: 0xf8fafc, isOncoming: false, isBraking: false });
-  rightSuvObj.mesh.position.set(2.2, 0, 52);
+  rightSuvObj.mesh.position.set(-2.2, 0, 120);
+  rightSuvObj.mesh.visible = false;
   registerHazard({
     id: 'traffic_right_suv',
-    name: 'White SUV in Right Lane',
+    name: 'White SUV',
     type: 'vehicle',
     mesh: rightSuvObj.mesh,
     setBraking: rightSuvObj.setBraking,
     spawnDistance: 70,
-    speed: 12.0,
-    laneX: 2.2,
+    speed: 10.0,
+    laneX: -2.2,
     updateFn: updateRightLaneVehicle,
   });
 
-  // 6. AMBIENT HAZARD 5: Construction Cones Cluster (Lane Hazard)
+  // 6. SCENARIO 5: Construction Cones Cluster (Player lane x = +2.2)
   const conesMesh = createTrafficConeCluster();
-  conesMesh.position.set(-2.2, 0, 95);
+  conesMesh.position.set(2.2, 0, 46);
+  conesMesh.visible = false;
   registerHazard({
     id: 'construction_cones',
-    name: 'Traffic Cones Hazard',
+    name: 'Traffic Cones Work Zone',
     type: 'obstacle',
     mesh: conesMesh,
     spawnDistance: 65,
     speed: 0,
-    laneX: -2.2,
+    laneX: 2.2,
     updateFn: updateStaticObstacle,
   });
 
-  // 7. AMBIENT HAZARD 6: Construction Road Barrier
+  // 7. SCENARIO 3: Construction Road Barrier (Player lane x = +2.2)
   const barrierMesh = createConstructionBarrier();
-  barrierMesh.position.set(2.2, 0, 135);
+  barrierMesh.position.set(2.2, 0, 48);
+  barrierMesh.visible = false;
   registerHazard({
     id: 'construction_barrier',
     name: 'Road Construction Barrier',
@@ -500,61 +699,45 @@ export function init(scene) {
     laneX: 2.2,
     updateFn: updateStaticObstacle,
   });
+
+  // Launch Scenario 1 cleanly at start
+  simScenarioIndex = 0;
+  simScenarioCompletedCount = 0;
+  simScenarioAnnouncedIdx = -1;
+  simScenarioCourseDone = false;
+  spawnActiveSimScenario(0);
 }
 
 /**
- * Lead Vehicle Update Logic:
- * Smoothly matches player speed while maintaining a visible 22m to 35m gap directly ahead!
- * Taps bright red brake lights if gap closes below 20m.
+ * Lead Vehicle Update Logic (Scenario 2 — Emergency Braking Car in player lane x = +2.2).
  */
 function updateLeadVehicle(dt, carPos, hazardObj, playerSpeedMs = 0) {
   const mesh = hazardObj.mesh;
+  if (!mesh.visible) return;
   const distZ = mesh.position.z - carPos.z;
 
-  let targetSpeed = playerSpeedMs;
-  let isBrakingActive = false;
-
-  if (distZ < 20) {
-    // Player is approaching fast: Lead car pulls ahead slightly or emergency brakes
-    targetSpeed = Math.max(playerSpeedMs + 1.5, 6.0);
-    isBrakingActive = true;
-  } else if (distZ > 36) {
-    // Player is lagging behind: Lead car decelerates smoothly so it remains clearly visible
-    targetSpeed = Math.max(0, playerSpeedMs - 2.5);
-    isBrakingActive = true;
-  } else {
-    // Comfortable cruising buffer (22m - 36m directly ahead)
-    targetSpeed = Math.max(playerSpeedMs, 7.5);
-    isBrakingActive = false;
-  }
-
-  hazardObj.speed = lerp(hazardObj.speed, targetSpeed, Math.min(dt * 3.5, 1.0));
+  // Brakes slowly inside player's lane so the driver genuinely must brake or steer around!
+  const targetSpeed = distZ < 30 ? 1.5 : 5.5;
+  hazardObj.speed = lerp(hazardObj.speed, targetSpeed, Math.min(dt * 3.0, 1.0));
   mesh.position.z += hazardObj.speed * dt;
-  mesh.position.x = -2.2; // Solidly in left travel lane
+  mesh.position.x = 2.2;
 
   if (hazardObj.setBraking) {
-    hazardObj.setBraking(isBrakingActive);
-  }
-
-  // If player overtakes, respawn smoothly ahead
-  if (distZ < -15) {
-    mesh.position.z = carPos.z + 40;
+    hazardObj.setBraking(true);
   }
 }
 
 /**
- * Oncoming Vehicle Update Logic:
- * Approaches towards the player in the opposite right lane (x = 2.2),
- * sweeps past, and respawns ahead to create a bustling 2-way traffic street!
+ * Oncoming Vehicle Update Logic (Ambient traffic strictly in opposite right lane x = -2.2!).
  */
 function updateOncomingVehicle(dt, carPos, hazardObj) {
   const mesh = hazardObj.mesh;
-  mesh.position.z += hazardObj.speed * dt; // speed is negative (-13.5 m/s)
-  mesh.position.x = 2.2; // Opposite lane
+  mesh.position.z += hazardObj.speed * dt; // speed is negative (-12.5 m/s)
+  mesh.position.x = -2.2; // Indian LHT opposite oncoming lane!
 
-  // When oncoming vehicle passes 25m behind the player, respawn 85m ahead!
+  // When oncoming vehicle passes 25m behind the player, respawn 95m ahead in opposite lane
   if (mesh.position.z < carPos.z - 25) {
-    mesh.position.z = carPos.z + 80 + Math.random() * 35;
+    mesh.position.z = carPos.z + 90 + Math.random() * 40;
     hazardObj.triggered = false;
     hazardObj.active = true;
     hazardObj.spottedByDriver = false;
@@ -586,73 +769,26 @@ function updateRightLaneVehicle(dt, carPos, hazardObj, playerSpeedMs = 0) {
 }
 
 /**
- * Crossing Pedestrian update logic (walks across street).
+ * Crossing Pedestrian update logic (Scenario 1 — walks from left kerb into player's lane).
  */
 function updateCrossingPedestrian(dt, carPos, hazardObj) {
   const mesh = hazardObj.mesh;
+  if (!mesh.visible) return;
   const distZ = mesh.position.z - carPos.z;
 
-  if (!hazardObj.triggered && distZ < hazardObj.spawnDistance && distZ > -10) {
-    hazardObj.triggered = true;
-    hazardObj.active = true;
-    hazardObj.spawnTimeMs = performance.now();
-    logEvent('HAZARD_SPAWNED', { id: hazardObj.id, name: hazardObj.name });
-  }
-
-  if (hazardObj.active && hazardObj.triggered) {
-    mesh.position.x += hazardObj.speed * dt;
-    mesh.position.y = Math.abs(Math.sin(performance.now() * 0.012)) * 0.1;
-
-    if (mesh.position.x > 4.8) {
-      hazardObj.active = false;
+  if (distZ < 42 && distZ > -4) {
+    if (mesh.position.x > 0.2) {
+      mesh.position.x -= Math.abs(hazardObj.speed || 1.45) * dt;
+      mesh.position.y = Math.abs(Math.sin(performance.now() * 0.012)) * 0.1;
     }
-  }
-
-  if (carPos.z > mesh.position.z + 20) {
-    if (!hazardObj.collided && !hazardObj.passedSafely) {
-      hazardObj.passedSafely = true;
-      hazardsAvoidedCount++;
-    }
-
-    mesh.position.set(-4.2, 0, carPos.z + 120 + Math.random() * 40);
-    hazardObj.triggered = false;
-    hazardObj.active = false;
-    hazardObj.spottedByDriver = false;
-    hazardObj.collided = false;
-    hazardObj.passedSafely = false;
   }
 }
 
 /**
- * Static Obstacle update logic (Cones, Barriers).
+ * Static Obstacle update logic (Cones, Barriers — managed by sequential 3D scenario course).
  */
-function updateStaticObstacle(dt, carPos, hazardObj) {
-  const mesh = hazardObj.mesh;
-  const distZ = mesh.position.z - carPos.z;
-
-  if (!hazardObj.triggered && distZ < hazardObj.spawnDistance && distZ > -10) {
-    hazardObj.triggered = true;
-    hazardObj.active = true;
-    hazardObj.spawnTimeMs = performance.now();
-  }
-
-  if (carPos.z > mesh.position.z + 20) {
-    if (!hazardObj.collided && !hazardObj.passedSafely) {
-      hazardObj.passedSafely = true;
-      hazardsAvoidedCount++;
-    }
-
-    const lanes = [-2.2, 2.2];
-    const newLane = lanes[Math.floor(Math.random() * lanes.length)];
-    mesh.position.set(newLane, 0, carPos.z + 120 + Math.random() * 60);
-
-    hazardObj.laneX = newLane;
-    hazardObj.triggered = false;
-    hazardObj.active = true;
-    hazardObj.spottedByDriver = false;
-    hazardObj.collided = false;
-    hazardObj.passedSafely = false;
-  }
+function updateStaticObstacle() {
+  // Handled directly by spawnActiveSimScenario / advanceToNextSimScenario
 }
 
 /**
@@ -661,69 +797,302 @@ function updateStaticObstacle(dt, carPos, hazardObj) {
 export function update(dt, carPos, speedKmh = 0, input = null) {
   const playerSpeedMs = (speedKmh || 0) / 3.6;
 
-  // 1. Update Ambient Traffic Hazards
+  // 1. Update Ambient & Active Course Hazards
   registeredHazards.forEach((h) => {
-    if (h.updateFn) {
+    if (h.updateFn && h.mesh && h.mesh.visible) {
       h.updateFn(dt, carPos, h, playerSpeedMs);
     }
   });
 
-  // 2. SYNCHRONIZE 3D SCENARIO HAZARDS WITH SCENARIO ENGINE
-  // Places 3D Car, Pedestrian, or Cyclist at the exact scenario distance in 3D space!
-  const scnState = scenarioEngine.getState();
-  if (scnState && scnState.isRunning && scnState.currentHazardBox) {
-    const scnBox = scnState.currentHazardBox;
-    const distM = scnBox.distanceM;
-    const activeScn = scnState.activeScenario;
-    const hType = (activeScn && (activeScn.hazardType || activeScn.targetClass)) || 'VEHICLE';
-
-    if (scenarioHazardGroup) {
-      scenarioHazardGroup.visible = true;
-    }
-
-    if (hType === 'VEHICLE' || hType === 'car') {
-      scenarioCarObj.mesh.visible = true;
-      scenarioPedMesh.visible = false;
-      scenarioCyclistMesh.visible = false;
-
-      // Position directly at the scenario distance in front of player!
-      scenarioCarObj.mesh.position.set(-2.2, 0, carPos.z + distM);
-      scenarioCarObj.setBraking(scnState.isAlertActive || scnState.isFrozen);
-
-      // Temporarily hide ambient lead car to prevent mesh overlap during vehicle braking scenario
-      const leadCar = registeredHazards.find((h) => h.id === 'traffic_lead_sedan');
-      if (leadCar && leadCar.mesh) {
-        leadCar.mesh.visible = false;
-      }
-    } else if (hType === 'PEDESTRIAN' || hType === 'person') {
-      scenarioPedMesh.visible = true;
-      scenarioCarObj.mesh.visible = false;
-      scenarioCyclistMesh.visible = false;
-
-      // Smooth lateral crossing movement across road
-      const crossProgress = Math.max(0, Math.min(1.0, ((scnState.clockMs || 2400) - 2400) / 2400));
-      const pedX = 3.6 - crossProgress * 5.2;
-      scenarioPedMesh.position.set(pedX, 0, carPos.z + distM);
-    } else if (hType === 'CYCLIST' || hType === 'bicycle') {
-      scenarioCyclistMesh.visible = true;
-      scenarioCarObj.mesh.visible = false;
-      scenarioPedMesh.visible = false;
-      scenarioCyclistMesh.position.set(0.0, 0, carPos.z + distM);
-    }
-  } else {
-    // No active offline scenario: hide scenario meshes & ensure ambient lead car is visible
-    if (scenarioCarObj) scenarioCarObj.mesh.visible = false;
-    if (scenarioPedMesh) scenarioPedMesh.visible = false;
-    if (scenarioCyclistMesh) scenarioCyclistMesh.visible = false;
-
-    const leadCar = registeredHazards.find((h) => h.id === 'traffic_lead_sedan');
-    if (leadCar && leadCar.mesh) {
-      leadCar.mesh.visible = true;
+  // 2. Animate Blind-Corner Cyclist (Scenario 4) emerging from left kerb into player's lane
+  if (scenarioCyclistMesh && scenarioCyclistMesh.visible) {
+    const cDist = scenarioCyclistMesh.position.z - carPos.z;
+    if (cDist < 42 && cDist > -4 && scenarioCyclistMesh.position.x > 2.0) {
+      scenarioCyclistMesh.position.x -= 1.8 * dt;
     }
   }
 
   checkBrakingReaction(carPos, speedKmh, input);
-  checkCollisions(carPos);
+  if (dt > 0) {
+    evaluateSimHazardReaction(carPos, speedKmh, input);
+    checkCollisions(carPos, speedKmh);
+  }
+}
+
+/**
+ * Maps a 3D hazard object or scenario hazard into a reaction challenge descriptor.
+ */
+function classifySimHazard(hId, hName, hType, distM) {
+  if (hId === 'traffic_oncoming_sedan') {
+    return {
+      hazardType: 'ONCOMING_CAR',
+      requiredAction: 'BRAKE_OR_STEER',
+      bannerText: `Oncoming vehicle in your lane (${distM}m) · Brake or steer clear`,
+    };
+  }
+  if (hType === 'pedestrian' || hId === 'scenario_pedestrian') {
+    return {
+      hazardType: 'PEDESTRIAN',
+      requiredAction: 'BRAKE',
+      bannerText: `Pedestrian crossing ahead (${distM}m) · Brake to yield`,
+    };
+  }
+  if (hId === 'scenario_cyclist' || hType === 'cyclist') {
+    return {
+      hazardType: 'CYCLIST',
+      requiredAction: 'BRAKE_OR_STEER',
+      bannerText: `Cyclist ahead (${distM}m) · Brake or give clearance`,
+    };
+  }
+  if (hType === 'obstacle') {
+    return {
+      hazardType: hId === 'construction_barrier' ? 'BARRIER' : 'CONES',
+      requiredAction: 'BRAKE_OR_STEER',
+      bannerText: `${hName} ahead (${distM}m) · Steer around or brake`,
+    };
+  }
+  return {
+    hazardType: 'VEHICLE_AHEAD',
+    requiredAction: 'BRAKE_OR_STEER',
+    bannerText: `Vehicle ahead (${distM}m) · Slow down or change lane`,
+  };
+}
+
+/**
+ * Collects all visible 3D hazards (ambient + active scenarioEngine meshes).
+ */
+function getAllCollisionCandidates() {
+  const list = [];
+
+  for (let i = 0; i < registeredHazards.length; i++) {
+    const h = registeredHazards[i];
+    if (!h.mesh || !h.mesh.visible) continue;
+    let hWidth = 1.52;
+    let hLength = 3.6;
+    if (h.type === 'pedestrian') {
+      hWidth = 0.85;
+      hLength = 0.85;
+    } else if (h.type === 'obstacle') {
+      hWidth = h.id === 'construction_barrier' ? 2.1 : 1.4;
+      hLength = 1.0;
+    }
+    list.push({
+      id: h.id,
+      name: h.name,
+      type: h.type,
+      speed: h.speed || 0,
+      pos: h.mesh.position,
+      width: hWidth,
+      length: hLength,
+      isScenario: false,
+      raw: h,
+    });
+  }
+
+  if (scenarioHazardGroup && scenarioHazardGroup.visible) {
+    if (scenarioCarObj && scenarioCarObj.mesh && scenarioCarObj.mesh.visible) {
+      list.push({
+        id: 'scenario_car',
+        name: 'Lead Braking Vehicle',
+        type: 'vehicle',
+        speed: 0,
+        pos: scenarioCarObj.mesh.position,
+        width: 1.52,
+        length: 3.6,
+        isScenario: true,
+        raw: null,
+      });
+    }
+    if (scenarioPedMesh && scenarioPedMesh.visible) {
+      list.push({
+        id: 'scenario_pedestrian',
+        name: 'Jaywalking Pedestrian',
+        type: 'pedestrian',
+        speed: 0,
+        pos: scenarioPedMesh.position,
+        width: 0.85,
+        length: 0.85,
+        isScenario: true,
+        raw: null,
+      });
+    }
+    if (scenarioCyclistMesh && scenarioCyclistMesh.visible) {
+      list.push({
+        id: 'scenario_cyclist',
+        name: 'Blind-Corner Cyclist',
+        type: 'cyclist',
+        speed: 0,
+        pos: scenarioCyclistMesh.position,
+        width: 0.9,
+        length: 1.8,
+        isScenario: true,
+        raw: null,
+      });
+    }
+  }
+
+  return list;
+}
+
+/**
+ * Proactive 3D Sim Hazard Reaction Check:
+ * Warns while approaching a hazard in the player's path.
+ * - If user presses the right control (brake / steer clear): continues smoothly with green toast!
+ * - If user ignores it until the window closes: deducts marks and triggers the "Why didn't you...?" popup!
+ */
+function evaluateSimHazardReaction(carPos, speedKmh, input) {
+  const now = performance.now();
+  const brakePressed = Boolean(input && (input.brake > 0.1 || input.handbrake > 0.1));
+  const steerAbs = input ? Math.abs(input.steer || 0) : 0;
+
+  if (activeSimChallenge) {
+    const ch = activeSimChallenge;
+    const elapsed = now - ch.startTime;
+    const pctLeft = Math.max(0, 100 - (elapsed / ch.durationMs) * 100);
+
+    const candidates = getAllCollisionCandidates();
+    const target = candidates.find((c) => c.id === ch.hazardId);
+
+    // Passed cleanly behind player -> advance to next scenario!
+    if (!target || target.pos.z - carPos.z < -2.0) {
+      activeSimChallenge = null;
+      lastSimChallengeEndTime = now;
+      if (simCallbacks.onWarningClear) simCallbacks.onWarningClear();
+      advanceToNextSimScenario(carPos.z);
+      return;
+    }
+
+    const distM = Math.max(1, Math.round(target.pos.z - carPos.z));
+    const lateralGap = Math.abs(carPos.x - target.pos.x);
+    const steeredAway = Math.abs(carPos.x - ch.initialX) >= 0.85 && lateralGap >= 1.65;
+    const activelySteeredClear = steerAbs > 0.25 && lateralGap >= 1.55;
+    const slowedDownSignificantly = speedKmh <= Math.max(6, ch.initialSpeedKmh * 0.45);
+
+    const reactedCorrectly = ch.requiredAction === 'BRAKE'
+      ? (brakePressed || slowedDownSignificantly)
+      : (brakePressed || steeredAway || activelySteeredClear || slowedDownSignificantly);
+
+    if (reactedCorrectly) {
+      const actionUsed = brakePressed || slowedDownSignificantly ? 'BRAKE' : 'STEER';
+      const stepNum = simScenarioIndex + 1;
+      const totalNum = SIM_SCENARIO_SEQUENCE.length;
+      if (target.raw) {
+        target.raw.spottedByDriver = true;
+        target.raw.reactionTimeMs = Math.round(elapsed);
+      }
+      hazardsAvoidedCount++;
+      if (simCallbacks.onWarningClear) simCallbacks.onWarningClear();
+      if (simCallbacks.onHazardResolved) {
+        simCallbacks.onHazardResolved({
+          hazardId: ch.hazardId,
+          hazardName: ch.hazardName,
+          hazardType: ch.hazardType,
+          action: actionUsed,
+          reactionMs: Math.round(elapsed),
+          distM,
+          stepNum,
+          totalNum,
+        });
+      }
+      // Move straight to the NEXT distinct 3D scenario!
+      advanceToNextSimScenario(carPos.z);
+      return;
+    }
+
+    if (simCallbacks.onWarningUpdate) {
+      simCallbacks.onWarningUpdate({
+        text: `Scenario ${simScenarioIndex + 1}/${SIM_SCENARIO_SEQUENCE.length} · ${ch.hazardName} (${distM}m) · ${ch.requiredAction === 'BRAKE' ? 'Brake to yield' : 'Brake or steer clear'}`,
+        pctLeft,
+        hazardType: ch.hazardType,
+      });
+    }
+
+    // Window expired without correct reaction while still heading into hazard
+    if (elapsed >= ch.durationMs) {
+      const stillInDanger = lateralGap < (ch.hazardType === 'PEDESTRIAN' ? 3.8 : 2.35) && speedKmh > 5;
+      activeSimChallenge = null;
+      lastSimChallengeEndTime = now;
+      if (simCallbacks.onWarningClear) simCallbacks.onWarningClear();
+
+      if (stillInDanger) {
+        recordViolation('HAZARD_MISSED', {
+          title: `Failed to React: ${ch.hazardName}`,
+          penaltyPoints: 15,
+          speedKmh,
+          position: { x: carPos.x, y: 0, z: carPos.z },
+          description: `Did not ${ch.requiredAction === 'BRAKE' ? 'brake for' : 'brake or steer clear of'} ${ch.hazardName} at ${Math.round(speedKmh)} km/h (${distM}m ahead).`,
+        });
+
+        if (simCallbacks.onHazardFailure) {
+          simCallbacks.onHazardFailure({
+            outcomeType: 'MISSED',
+            hazardId: ch.hazardId,
+            hazardName: ch.hazardName,
+            hazardType: ch.hazardType,
+            requiredAction: ch.requiredAction,
+            speedKmh: Math.round(speedKmh),
+            distM,
+            penaltyPoints: 15,
+          });
+        }
+      } else {
+        // Safely avoided anyway -> advance to next scenario!
+        advanceToNextSimScenario(carPos.z);
+      }
+    }
+    return;
+  }
+
+  // Only monitor the ACTIVE sequential 3D scenario (ambient oncoming traffic stays in opposite lane x=-2.2)
+  if (simScenarioCourseDone || simScenarioIndex >= SIM_SCENARIO_SEQUENCE.length) return;
+  if (speedKmh < 5 || now - lastSimChallengeEndTime < SIM_CHALLENGE_COOLDOWN_MS) return;
+
+  const activeScn = SIM_SCENARIO_SEQUENCE[simScenarioIndex];
+  const candidates = getAllCollisionCandidates();
+  const target = candidates.find((c) => c.id === activeScn.id);
+  if (!target) return;
+
+  const distZ = target.pos.z - carPos.z;
+  // If player drove cleanly past it off-center, move smoothly to next scenario
+  if (distZ < -6) {
+    advanceToNextSimScenario(carPos.z);
+    return;
+  }
+
+  if (distZ >= 4 && distZ <= activeScn.triggerDist) {
+    const distM = Math.max(1, Math.round(distZ));
+    activeSimChallenge = {
+      hazardId: activeScn.id,
+      hazardName: activeScn.name,
+      hazardType: activeScn.hazardType,
+      requiredAction: activeScn.requiredAction,
+      startTime: now,
+      durationMs: SIM_REACTION_WINDOW_MS,
+      initialX: carPos.x,
+      initialSpeedKmh: speedKmh,
+    };
+
+    if (simScenarioAnnouncedIdx !== simScenarioIndex) {
+      simScenarioAnnouncedIdx = simScenarioIndex;
+      if (simCallbacks.onScenarioActivated) {
+        simCallbacks.onScenarioActivated({
+          index: simScenarioIndex + 1,
+          total: SIM_SCENARIO_SEQUENCE.length,
+          hazardName: activeScn.name,
+          hazardType: activeScn.hazardType,
+          voiceCue: activeScn.voiceCue,
+        });
+      }
+    }
+
+    if (simCallbacks.onWarningStart) {
+      simCallbacks.onWarningStart({
+        text: `Scenario ${simScenarioIndex + 1}/${SIM_SCENARIO_SEQUENCE.length} · ${activeScn.name} (${distM}m) · ${activeScn.requiredAction === 'BRAKE' ? 'Brake to yield' : 'Brake or steer clear'}`,
+        pctLeft: 100,
+        hazardType: activeScn.hazardType,
+      });
+    }
+  }
 }
 
 /**
@@ -757,54 +1126,67 @@ function checkBrakingReaction(carPos, speedKmh, input) {
 /**
  * Checks 3D Bounding Box collisions for all hazard types.
  */
-function checkCollisions(carPos) {
+function checkCollisions(carPos, speedKmh = 0) {
   const now = performance.now();
   if (now - lastCollisionTime < COLLISION_COOLDOWN_MS) return;
 
   const carWidth = 1.46;
   const carLength = 3.6;
+  const candidates = getAllCollisionCandidates();
 
-  for (let i = 0; i < registeredHazards.length; i++) {
-    const h = registeredHazards[i];
-    if (!h.mesh || !h.mesh.visible) continue;
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (c.raw && c.raw.collided) continue;
 
-    const hPos = h.mesh.position;
-    let hWidth = 1.52;
-    let hLength = 3.6;
+    const dx = Math.abs(carPos.x - c.pos.x);
+    const dz = Math.abs(carPos.z - c.pos.z);
 
-    if (h.type === 'pedestrian') {
-      hWidth = 0.8;
-      hLength = 0.8;
-    } else if (h.type === 'obstacle') {
-      hWidth = h.id === 'construction_barrier' ? 2.1 : 1.4;
-      hLength = 1.0;
-    }
+    const isColliding = dx < (carWidth + c.width) * 0.46 && dz < (carLength + c.length) * 0.44;
 
-    const dx = Math.abs(carPos.x - hPos.x);
-    const dz = Math.abs(carPos.z - hPos.z);
-
-    const isColliding = dx < (carWidth + hWidth) * 0.46 && dz < (carLength + hLength) * 0.44;
-
-    if (isColliding && !h.collided) {
-      h.collided = true;
+    if (isColliding) {
+      if (c.raw) c.raw.collided = true;
       collisionsCount++;
       lastCollisionTime = now;
+      lastSimChallengeEndTime = now;
+
+      if (activeSimChallenge) {
+        activeSimChallenge = null;
+        if (simCallbacks.onWarningClear) simCallbacks.onWarningClear();
+      }
+
+      const impactSpeed = Math.round(speedKmh || getSpeedKmh());
+      const meta = classifySimHazard(c.id, c.name, c.type, 0);
 
       applyCollisionImpact();
 
       recordViolation('COLLISION', {
-        speedKmh: getSpeedKmh(),
+        title: `Collision: ${c.name}`,
+        penaltyPoints: 30,
+        speedKmh: impactSpeed,
         position: { x: carPos.x, y: 0, z: carPos.z },
-        description: `Collided with ${h.name} at ${Math.round(getSpeedKmh())} km/h.`,
+        description: `Hit ${c.name} at ${impactSpeed} km/h without braking or steering clear.`,
       });
 
       logEvent('HAZARD_COLLISION', {
-        hazardId: h.id,
-        hazardName: h.name,
-        type: h.type,
+        hazardId: c.id,
+        hazardName: c.name,
+        type: c.type,
         carPos: [carPos.x, carPos.z],
         totalCollisions: collisionsCount,
       });
+
+      if (simCallbacks.onHazardFailure) {
+        simCallbacks.onHazardFailure({
+          outcomeType: 'COLLISION',
+          hazardId: c.id,
+          hazardName: c.name,
+          hazardType: meta.hazardType,
+          requiredAction: meta.requiredAction,
+          speedKmh: impactSpeed,
+          distM: 0,
+          penaltyPoints: 30,
+        });
+      }
 
       break;
     }
@@ -977,38 +1359,32 @@ export function resetHazards(carZ = 0) {
   collisionsCount = 0;
   hazardsAvoidedCount = 0;
   lastCollisionTime = 0;
+  activeSimChallenge = null;
+  lastSimChallengeEndTime = 0;
+  warnedCooldownById.clear();
+  simScenarioIndex = 0;
+  simScenarioCompletedCount = 0;
+  simScenarioAnnouncedIdx = -1;
+  simScenarioCourseDone = false;
+  if (simCallbacks.onWarningClear) simCallbacks.onWarningClear();
 
-  registeredHazards.forEach((h) => {
-    if (h.mesh) {
-      if (h.id === 'traffic_lead_sedan') {
-        h.mesh.position.set(-2.2, 0, carZ + 26);
-        h.speed = 10.0;
-      } else if (h.id === 'traffic_oncoming_sedan') {
-        h.mesh.position.set(2.2, 0, carZ + 85);
-        h.speed = -13.5;
-      } else if (h.id === 'pedestrian_crossing_1') {
-        h.mesh.position.set(-4.2, 0, carZ + 65);
-      } else if (h.id === 'traffic_right_suv') {
-        h.mesh.position.set(2.2, 0, carZ + 52);
-        h.speed = 12.0;
-      } else if (h.id === 'construction_cones') {
-        h.mesh.position.set(-2.2, 0, carZ + 95);
-      } else if (h.id === 'construction_barrier') {
-        h.mesh.position.set(2.2, 0, carZ + 135);
-      }
+  const oncoming = registeredHazards.find((h) => h.id === 'traffic_oncoming_sedan');
+  if (oncoming && oncoming.mesh) {
+    oncoming.mesh.position.set(-2.2, 0, carZ + 88);
+    oncoming.speed = -12.5;
+    oncoming.mesh.visible = true;
+    oncoming.active = true;
+    oncoming.collided = false;
+    oncoming.passedSafely = false;
+  }
 
-      h.triggered = false;
-      h.active = true;
-      h.spottedByDriver = false;
-      h.collided = false;
-      h.passedSafely = false;
-      h.reactionTimeMs = 0;
-    }
-  });
+  const rightSuv = registeredHazards.find((h) => h.id === 'traffic_right_suv');
+  if (rightSuv && rightSuv.mesh) {
+    rightSuv.mesh.visible = false;
+    rightSuv.active = false;
+  }
 
-  if (scenarioCarObj) scenarioCarObj.mesh.visible = false;
-  if (scenarioPedMesh) scenarioPedMesh.visible = false;
-  if (scenarioCyclistMesh) scenarioCyclistMesh.visible = false;
+  spawnActiveSimScenario(carZ);
 }
 
 function lerp(start, end, amt) {

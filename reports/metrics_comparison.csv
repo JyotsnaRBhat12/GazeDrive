@@ -1,0 +1,9 @@
+Performance Metric,YOLO-only (Baseline),YOLO + Vision Mamba,Improvement / Delta
+Hazard Detection Accuracy,91.20%,97.60%,+6.40%
+Hazard Identification Precision,94.38%,100.00%,+5.62%
+Hazard Recall / Sensitivity,93.33%,96.67%,+3.33%
+F1-Score,93.85%,98.31%,+4.45%
+False Alarm Rate (alarms/min),0.24 /min,0.00 /min,-0.24 /min (Suppressed)
+Average Early Warning Time (TTC),1.55 s,1.98 s,+0.42 s (+423 ms)
+Gaze-Hazard Attention Lock (Cross-SSM),N/A (No SSM),71.10%,Verified Spatial Lock
+System Inference Latency,28.5 ms,35.3 ms,+6.8 ms (Sub-7ms SSM Overhead)

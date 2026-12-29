@@ -21,7 +21,7 @@ export function init(scene) {
 
   for (let i = 0; i < numSegments; i++) {
     const segment = createRoadSegment(i);
-    segment.position.z = i * segmentLength;
+    segment.position.z = (i - 1) * segmentLength;
     roadGroup.add(segment);
     segments.push(segment);
   }
@@ -168,12 +168,18 @@ function createRoadSegment(segmentIndex) {
 }
 
 export function update(carZ) {
-  const recycleBuffer = 30;
+  const recycleBuffer = 45;
 
   for (let i = 0; i < segments.length; i++) {
     const segment = segments[i];
     if (segment.position.z + segmentLength < carZ - recycleBuffer) {
       segment.position.z += numSegments * segmentLength;
     }
+  }
+}
+
+export function reset(carZ = 0) {
+  for (let i = 0; i < segments.length; i++) {
+    segments[i].position.z = carZ + (i - 1) * segmentLength;
   }
 }

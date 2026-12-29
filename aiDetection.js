@@ -1182,8 +1182,9 @@ async function runRoadHazardDetection() {
  * Core Evaluation: Compares MediaPipe Driver Iris Gaze vs Model-Detected Road Hazards & Offline Scenarios.
  */
 export function evaluateGazeVsHazards(hazardsList, roadWidth, roadHeight, signsOverlay = [], upcomingIntersection = null, carZ = 0) {
+  const isSimMode = getRoadMode() === 'SIM';
   const scenarioState = scenarioEngine.getState();
-  const scnBox = scenarioState.currentHazardBox;
+  const scnBox = isSimMode ? null : scenarioState.currentHazardBox;
   let combinedHazards = [...(hazardsList || [])];
 
   if (scnBox) {

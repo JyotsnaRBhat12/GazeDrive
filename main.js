@@ -118,6 +118,7 @@ function initApp() {
     },
     onReset: () => {
       car.reset();
+      road.reset(0);
       hazards.resetHazards(0);
       trafficLight.reset(0);
       trafficSigns.reset(0);
@@ -290,7 +291,7 @@ function animate() {
     trafficLight.update(effectiveDt, carPos);
     hazards.update(effectiveDt, carPos, speedKmh, input);
 
-    signsData = trafficSigns.update(effectiveDt > 0 ? effectiveDt : dt, carPos, speedKmh, camera, w, h, gaze);
+    signsData = trafficSigns.update(effectiveDt > 0 ? effectiveDt : dt, carPos, speedKmh, camera, w, h, gaze, effectiveDt > 0 ? input : null);
     signsOverlay = trafficSigns.getSignsScreenOverlay(camera, w, h, carPos.z);
     upcomingIntersection = trafficLight.getUpcomingIntersection(carPos.z);
 

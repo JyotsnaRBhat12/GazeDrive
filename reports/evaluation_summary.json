@@ -1,0 +1,66 @@
+[
+  {
+    "Performance Metric":"Hazard Detection Accuracy",
+    "YOLO-only (Baseline)":"91.20%",
+    "YOLO + Vision Mamba":"97.60%",
+    "Improvement \/ Delta":"+6.40%",
+    "val_y":91.2,
+    "val_m":97.6
+  },
+  {
+    "Performance Metric":"Hazard Identification Precision",
+    "YOLO-only (Baseline)":"94.38%",
+    "YOLO + Vision Mamba":"100.00%",
+    "Improvement \/ Delta":"+5.62%",
+    "val_y":94.3820224719,
+    "val_m":100.0
+  },
+  {
+    "Performance Metric":"Hazard Recall \/ Sensitivity",
+    "YOLO-only (Baseline)":"93.33%",
+    "YOLO + Vision Mamba":"96.67%",
+    "Improvement \/ Delta":"+3.33%",
+    "val_y":93.3333333333,
+    "val_m":96.6666666667
+  },
+  {
+    "Performance Metric":"F1-Score",
+    "YOLO-only (Baseline)":"93.85%",
+    "YOLO + Vision Mamba":"98.31%",
+    "Improvement \/ Delta":"+4.45%",
+    "val_y":93.8547486034,
+    "val_m":98.3050847458
+  },
+  {
+    "Performance Metric":"False Alarm Rate (alarms\/min)",
+    "YOLO-only (Baseline)":"0.24 \/min",
+    "YOLO + Vision Mamba":"0.00 \/min",
+    "Improvement \/ Delta":"-0.24 \/min (Suppressed)",
+    "val_y":0.24,
+    "val_m":0.0
+  },
+  {
+    "Performance Metric":"Average Early Warning Time (TTC)",
+    "YOLO-only (Baseline)":"1.55 s",
+    "YOLO + Vision Mamba":"1.98 s",
+    "Improvement \/ Delta":"+0.42 s (+423 ms)",
+    "val_y":1.5535529092,
+    "val_m":1.9763500925
+  },
+  {
+    "Performance Metric":"Gaze-Hazard Attention Lock (Cross-SSM)",
+    "YOLO-only (Baseline)":"N\/A (No SSM)",
+    "YOLO + Vision Mamba":"71.10%",
+    "Improvement \/ Delta":"Verified Spatial Lock",
+    "val_y":0.0,
+    "val_m":71.1011871251
+  },
+  {
+    "Performance Metric":"System Inference Latency",
+    "YOLO-only (Baseline)":"28.5 ms",
+    "YOLO + Vision Mamba":"35.3 ms",
+    "Improvement \/ Delta":"+6.8 ms (Sub-7ms SSM Overhead)",
+    "val_y":28.5,
+    "val_m":35.3
+  }
+]

@@ -10,6 +10,7 @@
 
 import * as THREE from 'three';
 import { logEvent } from './telemetry.js';
+import { recordViolation } from './ruleEngine.js';
 
 let signsGroup;
 const activeSigns = [];
@@ -17,6 +18,20 @@ let sceneRef = null;
 
 let totalSignsEncountered = 0;
 let totalSignsAcknowledged = 0;
+
+let signCallbacks = {
+  onSignApproach: null,
+  onSignPassed: null,
+  onSignViolation: null,
+};
+
+export function setSignCallbacks(callbacks = {}) {
+  signCallbacks = {
+    onSignApproach: callbacks.onSignApproach || null,
+    onSignPassed: callbacks.onSignPassed || null,
+    onSignViolation: callbacks.onSignViolation || null,
+  };
+}
 
 // Sign texture cache
 const textureCache = {};
@@ -294,7 +309,7 @@ export function init(scene) {
 
   signSequence.forEach((cfg, idx) => {
     const mesh = buildSignMesh(cfg.type, cfg.subText);
-    const xPos = -5.0; // Left curb edge
+    const xPos = 5.0; // Player's LEFT curb in Indian Left-Hand Traffic (+X is screen left)
     mesh.position.set(xPos, 0, cfg.z);
     signsGroup.add(mesh);
 
@@ -310,19 +325,25 @@ export function init(scene) {
       acknowledgedByGaze: false,
       gazeFixationTimeMs: 0,
       passed: false,
+      approachAnnounced: false,
+      minSpeedInApproach: Infinity,
+      brakedInApproach: false,
+      enteredApproach: false,
     });
   });
 }
 
 /**
- * Step loop: Checks driver gaze fixation on signs and recycles signs forward.
+ * Step loop: Checks driver gaze fixation on signs, enforces compliance, and recycles signs forward.
  */
-export function update(dt, carPos, speedKmh, camera, screenW, screenH, gazePoint) {
+export function update(dt, carPos, speedKmh, camera, screenW, screenH, gazePoint, input = null) {
   let activeZoneLimit = 50; // Default urban speed limit
   let activeZoneName = 'Urban City Drive (50 km/h)';
   let nearestUpcomingSign = null;
   let minDistance = Infinity;
 
+  const isSimActive = input !== null;
+  const isBraking = isSimActive && (input.brake > 0.08 || input.handbrake > 0.08);
   const tempV = new THREE.Vector3();
 
   for (let i = 0; i < activeSigns.length; i++) {
@@ -341,6 +362,24 @@ export function update(dt, carPos, speedKmh, camera, screenW, screenH, gazePoint
     if (distZ > 0 && distZ < minDistance) {
       minDistance = distZ;
       nearestUpcomingSign = { ...s, distanceM: Math.round(distZ) };
+    }
+
+    // Track driver's approach behavior within 42m before the sign (ONLY while simulation is running)
+    if (isSimActive && !s.passed && distZ > 0 && distZ <= 42) {
+      s.enteredApproach = true;
+      s.minSpeedInApproach = Math.min(s.minSpeedInApproach, speedKmh);
+      if (isBraking) s.brakedInApproach = true;
+
+      // Fire one-time voice/approach notification at ~38m ahead
+      if (!s.approachAnnounced && distZ <= 38) {
+        s.approachAnnounced = true;
+        if (signCallbacks.onSignApproach && s.type !== 'SPEED_LIMIT_50') {
+          signCallbacks.onSignApproach({
+            sign: s,
+            distanceM: Math.round(distZ),
+          });
+        }
+      }
     }
 
     // Check Gaze Fixation on Sign Board via Camera 2D Projection
@@ -377,10 +416,93 @@ export function update(dt, carPos, speedKmh, camera, screenW, screenH, gazePoint
       }
     }
 
-    // Count passed sign once
+    // Count passed sign once & ENFORCE traffic sign rules!
     if (distZ < 0 && !s.passed) {
       s.passed = true;
       totalSignsEncountered++;
+
+      if (isSimActive && s.enteredApproach) {
+        const effectiveMin = s.minSpeedInApproach === Infinity ? speedKmh : s.minSpeedInApproach;
+        const speedNow = Math.round(speedKmh);
+        let violationType = null;
+        let penaltyPoints = 0;
+        let hazardType = null;
+        let description = '';
+        let compliantMsg = '';
+
+        if (s.type === 'STOP') {
+          if (effectiveMin > 6.5 && speedNow > 6.5) {
+            violationType = 'STOP_SIGN_IGNORED';
+            penaltyPoints = 15;
+            hazardType = 'STOP_SIGN';
+            description = `Passed mandatory STOP sign at ${speedNow} km/h without coming to a complete stop.`;
+          } else {
+            compliantMsg = `Stopped properly for STOP sign`;
+          }
+        } else if (s.type === 'GO_SLOW') {
+          if (effectiveMin > 38 && speedNow > 38 && !s.brakedInApproach) {
+            violationType = 'SPEEDING_IN_ZONE';
+            penaltyPoints = 10;
+            hazardType = 'GO_SLOW';
+            description = `Passed GO SLOW — Junction Ahead at ${speedNow} km/h (must slow ≤ 35 km/h).`;
+          } else {
+            compliantMsg = `Slowed down for Go Slow — Junction Ahead`;
+          }
+        } else if (s.type === 'SPEED_LIMIT_30') {
+          if (effectiveMin > 33 && speedNow > 33) {
+            violationType = 'SPEEDING_IN_ZONE';
+            penaltyPoints = 15;
+            hazardType = 'SCHOOL_ZONE';
+            description = `Entered 30 km/h School Zone at ${speedNow} km/h without slowing down.`;
+          } else {
+            compliantMsg = `Observed 30 km/h School Zone limit`;
+          }
+        } else if (s.type === 'PEDESTRIAN_CROSSING') {
+          if (effectiveMin > 32 && speedNow > 32 && !s.brakedInApproach) {
+            violationType = 'ZEBRA_YIELD_FAILED';
+            penaltyPoints = 15;
+            hazardType = 'ZEBRA_CROSSING';
+            description = `Passed Zebra Crossing sign at ${speedNow} km/h without slowing or preparing to yield.`;
+          } else {
+            compliantMsg = `Slowed down safely at Zebra Crossing`;
+          }
+        } else if (s.type === 'GIVE_WAY') {
+          if (effectiveMin > 32 && speedNow > 32 && !s.brakedInApproach) {
+            violationType = 'GIVE_WAY_IGNORED';
+            penaltyPoints = 10;
+            hazardType = 'GIVE_WAY';
+            description = `Passed Give Way sign at ${speedNow} km/h without slowing to check cross traffic.`;
+          } else {
+            compliantMsg = `Yielded / slowed safely at Give Way sign`;
+          }
+        }
+
+        if (violationType) {
+          recordViolation(violationType, {
+            speedKmh: speedNow,
+            penaltyPoints,
+            position: { x: carPos.x, y: carPos.y, z: carPos.z },
+            description,
+          });
+          if (signCallbacks.onSignViolation) {
+            signCallbacks.onSignViolation({
+              outcomeType: 'MISSED',
+              hazardId: null,
+              hazardName: s.name,
+              hazardType,
+              requiredAction: s.type === 'STOP' ? 'STOP' : 'SLOW_DOWN',
+              speedKmh: speedNow,
+              distM: 0,
+              penaltyPoints,
+            });
+          }
+        } else if (compliantMsg && signCallbacks.onSignPassed) {
+          signCallbacks.onSignPassed({
+            sign: s,
+            message: compliantMsg,
+          });
+        }
+      }
     }
 
     // Recycle passed signs forward
@@ -389,6 +511,10 @@ export function update(dt, carPos, speedKmh, camera, screenW, screenH, gazePoint
       s.mesh.position.z = s.zPos;
       s.acknowledgedByGaze = false;
       s.passed = false;
+      s.approachAnnounced = false;
+      s.minSpeedInApproach = Infinity;
+      s.brakedInApproach = false;
+      s.enteredApproach = false;
     }
   }
 
@@ -459,5 +585,9 @@ export function reset(carZ = 0) {
     s.mesh.position.z = s.zPos;
     s.acknowledgedByGaze = false;
     s.passed = false;
+    s.approachAnnounced = false;
+    s.minSpeedInApproach = Infinity;
+    s.brakedInApproach = false;
+    s.enteredApproach = false;
   });
 }

@@ -153,9 +153,15 @@ export function recordViolation(type, details = {}) {
       break;
 
     case 'ZEBRA_YIELD_FAILED':
-      title = 'Failure to Yield to Pedestrian';
-      penaltyPoints = 25;
-      if (!description) description = `Did not yield right of way to crossing pedestrian at zebra crosswalk.`;
+      title = 'Failure to Yield at Zebra Crossing';
+      penaltyPoints = 15;
+      if (!description) description = `Did not slow down and yield at zebra crossing.`;
+      break;
+
+    case 'GIVE_WAY_IGNORED':
+      title = 'Give Way Sign Ignored';
+      penaltyPoints = 10;
+      if (!description) description = `Did not slow down or prepare to yield at Give Way junction.`;
       break;
 
     default:

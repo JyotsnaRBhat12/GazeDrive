@@ -64,6 +64,8 @@ import { gazeCalibration } from './gazeCalibration.js';
 import { esp32Haptics } from './esp32Haptics.js';
 import { geminiViva } from './geminiViva.js';
 import { scenarioEngine } from './scenarioEngine.js';
+import { setSimHazardCallbacks, clearCollidedHazard, resetHazards } from './hazards.js';
+import * as road from './road.js';
 import * as trafficSigns from './trafficSigns.js';
 import { voiceNavigator } from './voiceNavigator.js';
 import { indianTrafficRules } from './indianTrafficRules.js';
@@ -79,6 +81,241 @@ let lastKnownScore = 76;
 let recentEventsLog = [];
 let detectedHazardsCache = [];
 let activeScorecardTab = 'FINAL';
+
+// Unified 3D + Eye Tracking Assessment Session Log (Powers Live Score & Scorecard)
+let simDriveLog = createEmptySimDriveLog();
+
+function createEmptySimDriveLog() {
+  return {
+    encounters: [],      // { label, type, category, passed, reactionMs, penaltyPoints, note, timestamp }
+    signsObeyed: 0,
+    signsViolated: 0,
+    hazardsAvoided: 0,
+    hazardsMissed: 0,
+    collisions: 0,
+    reactionTimesMs: [],
+    fixationTimesMs: [], // Eye first-fixation latency (ms)
+    eyeSamples: 0,
+    onRoadSamples: 0,
+    eyesOpenSum: 0,
+    perclosSum: 0,
+    dwellStartMs: 0,
+    dwellDurationsMs: [],
+  };
+}
+
+function resetSimDriveLog() {
+  simDriveLog = createEmptySimDriveLog();
+}
+
+function flushActiveDwell() {
+  if (simDriveLog.dwellStartMs > 0) {
+    const dur = performance.now() - simDriveLog.dwellStartMs;
+    if (dur >= 120 && dur <= 30000) {
+      simDriveLog.dwellDurationsMs.push(dur);
+      if (simDriveLog.dwellDurationsMs.length > 60) simDriveLog.dwellDurationsMs.shift();
+    }
+    simDriveLog.dwellStartMs = 0;
+  }
+}
+
+function averageOf(arr) {
+  if (!arr || arr.length === 0) return null;
+  return arr.reduce((a, b) => a + b, 0) / arr.length;
+}
+
+/**
+ * Single source of truth for Driving Score, Eye Focus Metrics, Viva Score,
+ * Final Combined Score, and Pass / Borderline / Fail Thresholds.
+ */
+function computeAssessmentSnapshot() {
+  const vivaSummary = indianTrafficRules.getScoreSummary();
+  const videoSummary = getVideoTestSummary();
+  const videoHistory = videoSummary.history || [];
+  const allViolations = ruleEngine.getViolations ? ruleEngine.getViolations() : [];
+
+  const redLightJumps = allViolations.filter((v) => v.type === 'RED_LIGHT_JUMP').length;
+  const stopLineOverruns = allViolations.filter((v) => v.type === 'STOP_LINE_VIOLATION').length;
+  const stopSignsIgnored = allViolations.filter((v) => v.type === 'STOP_SIGN_IGNORED').length;
+  const giveWayIgnored = allViolations.filter((v) => v.type === 'GIVE_WAY_IGNORED').length;
+  const speedingZoneCount = allViolations.filter((v) => v.type === 'SPEEDING_IN_ZONE' || v.type === 'SPEEDING').length;
+  const zebraFailed = allViolations.filter((v) => v.type === 'ZEBRA_YIELD_FAILED').length;
+  const wrongSideCount = allViolations.filter((v) => v.type === 'WRONG_SIDE_DRIVING').length;
+  const seatbeltCount = allViolations.filter((v) => v.type === 'SEATBELT_VIOLATION').length;
+  const gearCount = allViolations.filter((v) => v.type === 'GEAR_STALL_VIOLATION' || v.type === 'GEAR_OVERREV_VIOLATION').length;
+  const collisionCount = Math.max(simDriveLog.collisions, allViolations.filter((v) => v.type === 'COLLISION').length);
+  const hazardMissedCount = simDriveLog.hazardsMissed + videoHistory.filter((h) => !h.reactedInTime).length;
+  const hazardHandledCount = simDriveLog.hazardsAvoided + videoHistory.filter((h) => h.reactedInTime).length;
+  const totalHazardsFaced = hazardHandledCount + hazardMissedCount + collisionCount;
+
+  // 1. PILLAR: Obeying Traffic Lights & Signs (25%)
+  const signalPenalty = redLightJumps * 30 + stopLineOverruns * 15 + stopSignsIgnored * 22 + giveWayIgnored * 12;
+  const signalScore = Math.max(0, Math.min(100, 100 - signalPenalty));
+
+  // 2. PILLAR: Keeping Safe Speed (20%)
+  const speedPenalty = speedingZoneCount * 15 + zebraFailed * 15;
+  const speedScore = Math.max(0, Math.min(100, 100 - speedPenalty));
+
+  // 3. PILLAR: Reacting to Road Hazards (25%)
+  let hazardScore = 100;
+  if (totalHazardsFaced > 0) {
+    const safePct = (hazardHandledCount / totalHazardsFaced) * 100;
+    const crashExtra = collisionCount * 18;
+    const missExtra = hazardMissedCount * 8;
+    hazardScore = Math.max(0, Math.min(100, Math.round(safePct * 0.65 + Math.max(0, 100 - crashExtra - missExtra) * 0.35)));
+  }
+
+  // 4. PILLAR: Eye Focus, Look Time & Alertness (20%)
+  const onRoadPct = simDriveLog.eyeSamples > 0
+    ? Math.round((simDriveLog.onRoadSamples / simDriveLog.eyeSamples) * 100)
+    : 100;
+  const avgEyesOpen = simDriveLog.eyeSamples > 0
+    ? Math.round(simDriveLog.eyesOpenSum / simDriveLog.eyeSamples)
+    : 100;
+  const avgPerclos = simDriveLog.eyeSamples > 0
+    ? Math.round(simDriveLog.perclosSum / simDriveLog.eyeSamples)
+    : 0;
+  const alertnessPct = Math.max(0, Math.min(100, Math.round(100 - avgPerclos * 1.6)));
+  const avgFixationMs = averageOf(simDriveLog.fixationTimesMs);
+  const avgDwellMs = averageOf(simDriveLog.dwellDurationsMs);
+
+  // Convert fixation latency & dwell time to layman-friendly 0–100 scores
+  // Ideal quick look/spot: <= 1.2s (1200ms). Ideal steady hold/dwell: >= 0.4s (400ms).
+  const fixationScore = avgFixationMs === null
+    ? onRoadPct
+    : Math.max(30, Math.min(100, avgFixationMs <= 1200 ? 100 : Math.round(100 - (avgFixationMs - 1200) / 20)));
+  const dwellScore = avgDwellMs === null
+    ? onRoadPct
+    : Math.max(35, Math.min(100, avgDwellMs >= 450 ? 100 : Math.round((avgDwellMs / 450) * 100)));
+  const eyeScore = Math.max(0, Math.min(100, Math.round(
+    onRoadPct * 0.45 + alertnessPct * 0.25 + fixationScore * 0.15 + dwellScore * 0.15
+  )));
+
+  // 5. PILLAR: Staying in Lane & Car Discipline (10%)
+  const lanePenalty = wrongSideCount * 20 + seatbeltCount * 20 + gearCount * 10;
+  const laneScore = Math.max(0, Math.min(100, 100 - lanePenalty));
+
+  // Weighted Driving & Eye Score (0–100)
+  const drivingScore = Math.round(
+    signalScore * 0.25 +
+    speedScore * 0.20 +
+    hazardScore * 0.25 +
+    eyeScore * 0.20 +
+    laneScore * 0.10
+  );
+
+  // Combine all real reaction times (3D Sim + Video Mode)
+  const videoReacts = videoHistory.filter((h) => h.reactedInTime && h.reactionMs).map((h) => h.reactionMs);
+  const allReacts = [...simDriveLog.reactionTimesMs, ...videoReacts];
+  const avgReactSec = allReacts.length > 0 ? (averageOf(allReacts) / 1000).toFixed(2) : null;
+
+  // Build unified encounters list (3D Sim + Video Mode)
+  const unifiedEncounters = [
+    ...simDriveLog.encounters,
+    ...videoHistory.map((h) => ({
+      label: h.label,
+      type: h.type || 'VEHICLE',
+      category: 'VIDEO',
+      passed: Boolean(h.reactedInTime),
+      reactionMs: h.reactionMs || null,
+      penaltyPoints: h.reactedInTime ? (h.quizCorrect ? 0 : 5) : 15,
+      note: h.reactedInTime
+        ? `Braked in ${(h.reactionMs / 1000).toFixed(2)}s · ${h.quizCorrect ? 'Good reason' : 'Wrong reason (-5 pts)'}`
+        : 'Did not brake in time (-15 pts)',
+    })),
+  ];
+
+  const totalSituations = unifiedEncounters.length;
+  const totalHandled = unifiedEncounters.filter((e) => e.passed).length;
+  const totalMissedOrHit = unifiedEncounters.filter((e) => !e.passed).length;
+
+  const hasDriveData = totalSituations > 0 || allViolations.length > 0 || simDriveLog.signsObeyed > 0 || simDriveLog.hazardsAvoided > 0;
+  const hasMinViva = vivaSummary.answered >= 5;
+  const vivaPct = vivaSummary.answered > 0 ? vivaSummary.scorePct : 0;
+  const allComplete = hasDriveData && hasMinViva;
+
+  const finalScore = allComplete
+    ? Math.round(drivingScore * 0.70 + vivaPct * 0.30)
+    : (hasDriveData ? drivingScore : (vivaSummary.answered > 0 ? vivaPct : 0));
+
+  // Clear Pass / Borderline / Fail Thresholds
+  // PASS: Final >= 70, Driving >= 65, Viva >= 60% (min 5 Qs), 0 red-light jumps, <= 1 collision
+  const drivePass = hasDriveData && drivingScore >= 65 && redLightJumps === 0 && collisionCount <= 1;
+  const vivaPass = hasMinViva && vivaPct >= 60;
+  const isEligible = allComplete && finalScore >= 70 && drivePass && vivaPass;
+  const isBorderline = allComplete && !isEligible && finalScore >= 50;
+
+  const pillars = [
+    {
+      name: 'Obeying Traffic Lights & Signs',
+      weight: '25%',
+      score: signalScore,
+      desc: redLightJumps + stopLineOverruns + stopSignsIgnored + giveWayIgnored === 0
+        ? `Great job — ${simDriveLog.signsObeyed > 0 ? `followed ${simDriveLog.signsObeyed} sign${simDriveLog.signsObeyed === 1 ? '' : 's'} properly` : 'no red light or sign mistakes yet'}.`
+        : `${redLightJumps} red light skipped · ${stopLineOverruns} stop-line overrun · ${stopSignsIgnored} STOP ignored · ${giveWayIgnored} Give Way ignored.`,
+    },
+    {
+      name: 'Keeping Safe Speed',
+      weight: '20%',
+      score: speedScore,
+      desc: speedingZoneCount + zebraFailed === 0
+        ? 'Kept safe speed across School Zone, Go Slow, and Zebra crossings.'
+        : `${speedingZoneCount} speeding warning${speedingZoneCount === 1 ? '' : 's'} · ${zebraFailed} fast Zebra crossing pass${zebraFailed === 1 ? '' : 'es'}.`,
+    },
+    {
+      name: 'Reacting to Road Hazards',
+      weight: '25%',
+      score: hazardScore,
+      desc: totalHazardsFaced === 0
+        ? 'Keep driving through hazards to measure your brake and steer reactions.'
+        : `Handled ${hazardHandledCount} of ${totalHazardsFaced} hazard${totalHazardsFaced === 1 ? '' : 's'} safely · ${hazardMissedCount} missed · ${collisionCount} crash${collisionCount === 1 ? '' : 'es'}${avgReactSec ? ` · Avg response ${avgReactSec}s` : ''}.`,
+    },
+    {
+      name: 'Eye Focus, Look Time & Alertness',
+      weight: '20%',
+      score: eyeScore,
+      desc: `Eyes on road: ${onRoadPct}% · Alertness: ${alertnessPct}% · ${avgFixationMs !== null ? `Quick spot: ${(avgFixationMs / 1000).toFixed(2)}s` : 'Quick spot: ready'} · ${avgDwellMs !== null ? `Focus hold: ${(avgDwellMs / 1000).toFixed(2)}s` : 'Focus hold: steady'}.`,
+    },
+    {
+      name: 'Staying in Lane & Seatbelt',
+      weight: '10%',
+      score: laneScore,
+      desc: wrongSideCount + seatbeltCount + gearCount === 0
+        ? 'Stayed safely in the left lane with seatbelt fastened and smooth control.'
+        : `${wrongSideCount} wrong-side · ${seatbeltCount} seatbelt off · ${gearCount} gear stall/over-rev.`,
+    },
+  ];
+
+  return {
+    vivaSummary,
+    vivaPct,
+    hasMinViva,
+    hasDriveData,
+    allComplete,
+    drivingScore,
+    finalScore,
+    drivePass,
+    vivaPass,
+    isEligible,
+    isBorderline,
+    redLightJumps,
+    collisionCount,
+    hazardMissedCount,
+    hazardHandledCount,
+    totalSituations,
+    totalHandled,
+    totalMissedOrHit,
+    avgReactSec,
+    onRoadPct,
+    avgEyesOpen,
+    alertnessPct,
+    avgFixationMs,
+    avgDwellMs,
+    pillars,
+    unifiedEncounters,
+    allViolations,
+  };
+}
 
 /**
  * Initializes the GazeDrive AI UI layout matching the reference image.
@@ -317,9 +554,6 @@ export function init() {
           <div class="nav-section-label">Workspace</div>
           <nav class="nav-menu">
             <button class="nav-btn active" data-tab="dashboard"><span class="nav-glyph">▪</span> Overview</button>
-            <button class="nav-btn" data-tab="monitoring"><span class="nav-glyph">◦</span> Driver Monitor</button>
-            <button class="nav-btn" data-tab="road"><span class="nav-glyph">◦</span> Road Feed</button>
-            <button class="nav-btn" data-tab="hazards"><span class="nav-glyph">◦</span> Hazard Log</button>
             <button class="nav-btn" data-tab="mamba"><span class="nav-glyph">◦</span> Vision Mamba</button>
             <button class="nav-btn" data-tab="guide"><span class="nav-glyph">◦</span> User Manual</button>
             <button class="nav-btn" data-tab="settings"><span class="nav-glyph">◦</span> Settings</button>
@@ -489,8 +723,11 @@ export function init() {
                 <span class="alert-icon">⚠️</span> HAZARD DETECTED
               </div>
 
-              <!-- Live Violation Toast -->
+              <!-- Live Violation Toast (legacy hidden slot) -->
               <div id="live-violation-toast" class="live-violation-toast" style="display: none;"></div>
+
+              <!-- Subtle Game-Style Score Deduction & Reaction Feedback Stack -->
+              <div id="game-score-feed" class="game-score-feed" aria-live="polite"></div>
 
               <!-- Dynamic Eye Visibility / Closure Pause Alert Overlay -->
               <div id="eye-pause-overlay" class="eye-pause-overlay" style="display: none;">
@@ -673,9 +910,10 @@ export function init() {
                 <span class="es-label">Hits / Errors</span>
                 <span class="es-val danger"><strong id="stat-hits">0</strong></span>
               </div>
-              <div class="es-tile">
+              <div class="es-tile es-tile-score" id="es-tile-score">
                 <span class="es-label">Score</span>
                 <span class="es-val accent"><strong id="stat-score">100</strong> <small>/100</small></span>
+                <span id="stat-score-delta" class="score-delta-pop"></span>
               </div>
               <div class="es-tile">
                 <span class="es-label">Eyes Open</span>
@@ -1061,6 +1299,28 @@ export function init() {
         </div>
       </div>
 
+      <!-- 3D SIMULATION HAZARD WARNING & "WHY DIDN'T YOU?" MODAL -->
+      <div id="sim-hazard-modal" class="gazedrive-modal-backdrop">
+        <div class="rq-modal-card">
+          <div class="rq-top-row">
+            <span id="sh-verdict-badge" class="rq-verdict-badge fail">COLLISION · -30 pts</span>
+            <span id="sh-citation" class="rq-citation-pill">MVA 2019 · IRC:67</span>
+          </div>
+          <div id="sh-scenario-label" class="rq-context-label">Scenario Encountered</div>
+          <h3 id="sh-question-title" class="rq-question-title">Why didn't you react?</h3>
+          <p id="sh-question-text" class="rq-question-text"></p>
+          <div id="sh-options-list" class="rq-options-list"></div>
+          <div id="sh-explanation-box" class="rq-explanation-box" style="display: none;">
+            <span class="rq-exp-label">Safety Takeaway &amp; Required Action</span>
+            <p id="sh-explanation-text"></p>
+          </div>
+          <div class="rq-actions">
+            <button id="btn-sh-skip" class="fc-btn">Resume Now</button>
+            <button id="btn-sh-continue" class="action-btn-teal" disabled>Continue Driving →</button>
+          </div>
+        </div>
+      </div>
+
       <!-- SETTINGS MODAL -->
       <div id="settings-modal" class="gazedrive-modal-backdrop">
         <div class="settings-modal-card">
@@ -1421,8 +1681,170 @@ export function init() {
   if (ruleEngine.onViolation) {
     ruleEngine.onViolation((violation) => {
       showViolationToast(violation);
+      // In 3D Sim mode, also pop up the warning modal for a jumped RED traffic signal
+      if (violation.type === 'RED_LIGHT_JUMP' && getRoadMode() === 'SIM' && !isSimHazardModalOpen()) {
+        openSimHazardWarning({
+          outcomeType: 'MISSED',
+          hazardId: null,
+          hazardName: 'Red Traffic Signal at Intersection',
+          hazardType: 'RED_LIGHT',
+          requiredAction: 'BRAKE',
+          speedKmh: Math.round(violation.speedKmh || 0),
+          distM: 0,
+          penaltyPoints: violation.penaltyPoints || 25,
+        });
+      }
     });
   }
+
+  // Wire 3D Simulation Proactive Hazard Reaction & Collision Warning Popups
+  setSimHazardCallbacks({
+    onScenarioActivated: (info) => {
+      if (getRoadMode() !== 'SIM') return;
+      if (info.voiceCue) {
+        voiceNavigator.speak(info.voiceCue, 'HIGH');
+      }
+      logRecentEvent('🚦', `Scenario ${info.index}/${info.total}: ${info.hazardName}`, 'Medium');
+    },
+    onWarningStart: ({ text, pctLeft }) => {
+      if (getRoadMode() !== 'SIM' || isSimHazardModalOpen()) return;
+      const banner = document.getElementById('video-reaction-banner');
+      const lbl = document.getElementById('vr-banner-text');
+      const bar = document.getElementById('vr-banner-bar');
+      if (banner) banner.style.display = 'flex';
+      if (lbl) lbl.textContent = text;
+      if (bar) bar.style.width = `${Math.max(0, Math.min(100, pctLeft))}%`;
+    },
+    onWarningUpdate: ({ text, pctLeft }) => {
+      if (getRoadMode() !== 'SIM' || isSimHazardModalOpen()) return;
+      const banner = document.getElementById('video-reaction-banner');
+      const lbl = document.getElementById('vr-banner-text');
+      const bar = document.getElementById('vr-banner-bar');
+      if (banner && banner.style.display !== 'flex') banner.style.display = 'flex';
+      if (lbl) lbl.textContent = text;
+      if (bar) bar.style.width = `${Math.max(0, Math.min(100, pctLeft))}%`;
+    },
+    onWarningClear: () => {
+      const banner = document.getElementById('video-reaction-banner');
+      if (banner && getRoadMode() === 'SIM') banner.style.display = 'none';
+    },
+    onHazardResolved: (res) => {
+      const verb = res.action === 'BRAKE' ? 'Braked' : 'Steered clear';
+      const stepTag = res.stepNum && res.totalNum ? ` (${res.stepNum}/${res.totalNum})` : '';
+      const nextHint = res.stepNum && res.totalNum && res.stepNum < res.totalNum
+        ? ' — moving to next scenario!'
+        : ' — course complete!';
+      simDriveLog.hazardsAvoided++;
+      if (res.reactionMs) simDriveLog.reactionTimesMs.push(res.reactionMs);
+      simDriveLog.encounters.push({
+        label: res.hazardName,
+        type: res.hazardType || 'VEHICLE',
+        category: '3D_HAZARD',
+        passed: true,
+        reactionMs: res.reactionMs || null,
+        penaltyPoints: 0,
+        note: `${verb} safely in ${(res.reactionMs / 1000).toFixed(2)}s`,
+        timestamp: Date.now(),
+      });
+      showPositiveReactionToast(
+        `Avoided ${res.hazardName}${stepTag}`,
+        `${verb} in ${res.reactionMs} ms${nextHint}`
+      );
+      logRecentEvent('✅', `Avoided ${res.hazardName}${stepTag} (${verb} in ${res.reactionMs} ms)`, 'Info');
+    },
+    onHazardFailure: (failure) => {
+      if (getRoadMode() !== 'SIM') return;
+      if (failure.outcomeType === 'COLLISION') {
+        simDriveLog.collisions++;
+        const stage = document.querySelector('.road-view-stage');
+        if (stage) {
+          stage.classList.remove('impact-flash');
+          void stage.offsetWidth;
+          stage.classList.add('impact-flash');
+        }
+      } else {
+        simDriveLog.hazardsMissed++;
+      }
+      simDriveLog.encounters.push({
+        label: failure.hazardName,
+        type: failure.hazardType || 'VEHICLE',
+        category: '3D_HAZARD',
+        passed: false,
+        reactionMs: null,
+        penaltyPoints: failure.penaltyPoints || (failure.outcomeType === 'COLLISION' ? 30 : 15),
+        note: failure.outcomeType === 'COLLISION'
+          ? `Hit at ${failure.speedKmh} km/h (-${failure.penaltyPoints || 30} pts)`
+          : `No reaction at ${failure.speedKmh} km/h (-${failure.penaltyPoints || 15} pts)`,
+        timestamp: Date.now(),
+      });
+      openSimHazardWarning(failure);
+    },
+    onAllScenariosDone: ({ completed, total }) => {
+      showPositiveReactionToast(
+        `All ${total} 3D Scenarios Completed`,
+        'Open Final Scorecard on the left to review your score & reactions.'
+      );
+      logRecentEvent('🏁', `Completed ${completed}/${total} 3D driving scenarios`, 'Info');
+    },
+  });
+
+  // Wire 3D Traffic Sign Compliance (STOP, GO SLOW, School Zone 30, Zebra Crossing, Give Way)
+  trafficSigns.setSignCallbacks({
+    onSignApproach: ({ sign, distanceM }) => {
+      if (getRoadMode() !== 'SIM' || isSimHazardModalOpen()) return;
+      let hint = 'Observe sign ahead';
+      if (sign.type === 'STOP') hint = 'Come to a complete halt before passing';
+      else if (sign.type === 'GO_SLOW') hint = 'Slow down to ≤ 35 km/h for junction';
+      else if (sign.type === 'SPEED_LIMIT_30') hint = 'Reduce speed to ≤ 30 km/h (School Zone)';
+      else if (sign.type === 'PEDESTRIAN_CROSSING') hint = 'Slow down & prepare to yield for pedestrians';
+      else if (sign.type === 'GIVE_WAY') hint = 'Slow down & yield to cross traffic';
+
+      pushGameFeedItem({
+        badgeText: 'SIGN',
+        title: `${sign.name} · ${distanceM}m`,
+        reason: hint,
+        variant: 'warning',
+        durationMs: 3200,
+      });
+    },
+    onSignPassed: ({ sign, message }) => {
+      if (getRoadMode() !== 'SIM') return;
+      simDriveLog.signsObeyed++;
+      simDriveLog.encounters.push({
+        label: (sign && sign.name) || 'Road Sign',
+        type: (sign && sign.type) || 'SIGN',
+        category: 'SIGN',
+        passed: true,
+        reactionMs: null,
+        penaltyPoints: 0,
+        note: message || 'Obeyed traffic sign',
+        timestamp: Date.now(),
+      });
+      showPositiveReactionToast('Sign Obeyed', message);
+      logRecentEvent('✅', message, 'Info');
+    },
+    onSignViolation: (failure) => {
+      if (getRoadMode() !== 'SIM' || isSimHazardModalOpen()) return;
+      simDriveLog.signsViolated++;
+      simDriveLog.encounters.push({
+        label: failure.hazardName || 'Traffic Sign',
+        type: failure.hazardType || 'SIGN',
+        category: 'SIGN',
+        passed: false,
+        reactionMs: null,
+        penaltyPoints: failure.penaltyPoints || 15,
+        note: `Passed at ${failure.speedKmh} km/h without following sign (-${failure.penaltyPoints || 15} pts)`,
+        timestamp: Date.now(),
+      });
+      openSimHazardWarning(failure);
+    },
+  });
+
+  // Bind 3D Sim Hazard Modal close/continue buttons
+  const btnShContinue = document.getElementById('btn-sh-continue');
+  const btnShSkip = document.getElementById('btn-sh-skip');
+  if (btnShContinue) btnShContinue.addEventListener('click', closeSimHazardWarning);
+  if (btnShSkip) btnShSkip.addEventListener('click', closeSimHazardWarning);
 
   // Initialize CARLA / Unreal Engine Live Stream Client
   initCarlaClient({
@@ -1761,6 +2183,8 @@ function bindEvents() {
   if (btnSetReset) {
     btnSetReset.addEventListener('click', () => {
       car.reset();
+      road.reset(0);
+      resetHazards(0);
       ruleEngine.reset();
       scenarioEngine.resetTrial();
       handleReset();
@@ -1792,9 +2216,6 @@ function bindEvents() {
       btn.classList.add('active');
       if (appBody) {
         appBody.classList.remove('focus-road', 'focus-monitoring', 'focus-hazards');
-        if (tab === 'road') appBody.classList.add('focus-road');
-        else if (tab === 'monitoring') appBody.classList.add('focus-monitoring');
-        else if (tab === 'hazards') appBody.classList.add('focus-hazards');
       }
       setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
     });
@@ -2060,10 +2481,9 @@ function bindEvents() {
   const tabScorecardPractical = document.getElementById('tab-scorecard-practical');
 
   const openModal = () => {
-    // Check if candidate has actually attempted at least 1 driving scenario OR 1 Viva question
-    const hasDrive = (getVideoTestSummary().history || []).length > 0 || (ruleEngine.getViolations ? ruleEngine.getViolations().length > 0 : false);
-    const hasViva = indianTrafficRules.getScoreSummary().answered > 0;
-    if (!hasDrive && !hasViva) {
+    // Unlock whenever candidate has ANY real driving data (3D, Video, signs, violations) OR Viva answer
+    const snap = computeAssessmentSnapshot();
+    if (!snap.hasDriveData && snap.vivaSummary.answered === 0) {
       const atf = document.getElementById('attend-test-first-modal');
       if (atf) atf.classList.add('active');
       return;
@@ -2744,7 +3164,25 @@ function handleAIMetricsUpdate(metrics) {
     elMambaNorm.textContent = metrics.mambaTelemetry.ssmHiddenNorm;
   }
 
-  // 9. Draw Gaze Sparkline
+  // 9. Track real eye-focus, dwell time & alertness metrics while actively driving
+  if (isSimPlaying()) {
+    simDriveLog.eyeSamples++;
+    simDriveLog.eyesOpenSum += Number(metrics.eyesOpen ?? 100);
+    simDriveLog.perclosSum += Number(metrics.perclos ?? 0);
+    const isLookingAtRoad = metrics.gazeStatus !== 'Alert' && metrics.distraction !== 'High' && metrics.distraction !== 'Critical';
+    if (isLookingAtRoad) {
+      simDriveLog.onRoadSamples++;
+      if (simDriveLog.dwellStartMs === 0) {
+        simDriveLog.dwellStartMs = performance.now();
+      }
+    } else {
+      flushActiveDwell();
+    }
+  } else {
+    flushActiveDwell();
+  }
+
+  // 10. Draw Gaze Sparkline
   drawGazeSparkline('gaze-history-sparkline');
 }
 
@@ -2756,6 +3194,10 @@ function handleHazardStateChange(event) {
     const isPed = event.hazard.type === 'PEDESTRIAN' || event.hazard.name === 'PEDESTRIAN';
     const icon = isPed ? '🚶' : '🚗';
     const priority = event.hazard.distanceM < 28 ? 'Medium' : 'Info';
+    if (event.reactionTimeMs && event.reactionTimeMs > 0 && event.reactionTimeMs < 5000) {
+      simDriveLog.fixationTimesMs.push(event.reactionTimeMs);
+      if (simDriveLog.fixationTimesMs.length > 50) simDriveLog.fixationTimesMs.shift();
+    }
     logRecentEvent(icon, `${event.hazard.name} spotted (${event.reactionTimeMs} ms)`, priority);
   }
 }
@@ -2792,25 +3234,21 @@ export function update(data) {
     stCars.textContent = passed;
   }
   if (stHits && ruleEngine.getViolationCount) stHits.textContent = ruleEngine.getViolationCount();
-  if (stScore && ruleEngine.calculateDriverScore) stScore.textContent = ruleEngine.calculateDriverScore();
+  const liveSnap = computeAssessmentSnapshot();
+  if (stScore) stScore.textContent = liveSnap.drivingScore;
 
-  // Keep left-sidebar Final Scorecard status badge live (Locked -> Ready / Score)
+  // Keep left-sidebar Final Scorecard status badge live (Locked -> View / Final XX/100)
   const nscBadge = document.getElementById('nav-scorecard-badge');
   if (nscBadge) {
-    const driveN = (getVideoTestSummary().history || []).length;
-    const vivaN = indianTrafficRules.getScoreSummary().answered;
-    if (driveN === 0 && vivaN === 0) {
+    if (!liveSnap.hasDriveData && liveSnap.vivaSummary.answered === 0) {
       nscBadge.textContent = 'Locked';
       nscBadge.className = 'nsc-badge locked';
-    } else if (driveN >= 1 && vivaN >= 5) {
-      const sc = ruleEngine.calculateDriverScore ? ruleEngine.calculateDriverScore() : 100;
-      const vPct = indianTrafficRules.getScoreSummary().scorePct;
-      const tot = Math.round(sc * 0.7 + vPct * 0.3);
-      nscBadge.textContent = `${tot}/100`;
-      nscBadge.className = `nsc-badge ${tot >= 75 ? 'ready' : 'fail'}`;
+    } else if (liveSnap.allComplete) {
+      nscBadge.textContent = `${liveSnap.finalScore}/100`;
+      nscBadge.className = `nsc-badge ${liveSnap.isEligible ? 'ready' : 'fail'}`;
     } else {
-      nscBadge.textContent = 'View';
-      nscBadge.className = 'nsc-badge ready';
+      nscBadge.textContent = `${liveSnap.finalScore}/100`;
+      nscBadge.className = `nsc-badge ${liveSnap.finalScore >= 70 ? 'ready' : 'fail'}`;
     }
   }
   if (stTime) {
@@ -2881,8 +3319,8 @@ export function update(data) {
     footerBar.style.width = `${pct}%`;
   }
 
-  // 4. Test Score & Circular Ring
-  const calculatedScore = ruleEngine.calculateDriverScore ? ruleEngine.calculateDriverScore() : 76;
+  // 4. Test Score & Circular Ring (uses unified Driving + Eye score!)
+  const calculatedScore = liveSnap.drivingScore;
   lastKnownScore = calculatedScore;
   const scoreNumEl = document.getElementById('hdr-score-num');
   const scoreRing = document.getElementById('score-ring-progress');
@@ -3128,29 +3566,83 @@ export function renderDrivingTestScorecard() {
   const eligBanner = document.getElementById('license-eligibility-banner');
 
   // =========================================================================
-  // COMBINED LICENSE ELIGIBILITY ENGINE (Standard RTO / DVSA Benchmarks)
-  // Practical Driving & Hazards: 70% weight · Pass >= 75/100 & <= 1 missed hazard
-  // Traffic Rules Viva:          30% weight · Pass >= 75% (min 5 questions)
-  // Overall Final Score:         >= 75/100 required to be ELIGIBLE
+  // COMBINED LICENSE ELIGIBILITY ENGINE (Driving + Eye Focus + Viva)
+  // Practical Driving & Eye Focus: 70% weight · Pass >= 65/100 (0 red lights, <= 1 crash)
+  // Traffic Rules Viva:            30% weight · Pass >= 60% (min 5 questions)
+  // Final Combined Score:          >= 70/100 required to PASS
   // =========================================================================
-  const vivaSummary = indianTrafficRules.getScoreSummary();
-  const driveSummary = getVideoTestSummary();
-  const driveHistory = driveSummary.history || [];
-  const driveScore = ruleEngine.calculateDriverScore ? ruleEngine.calculateDriverScore() : 100;
-  const driveMissed = driveHistory.filter((h) => !h.reactedInTime).length;
-  const driveViolations = (ruleEngine.getViolations ? ruleEngine.getViolations() : []).filter(
-    (v) => v.type !== 'HAZARD_MISSED' && v.type !== 'WRONG_REASONING'
-  );
+  const snap = computeAssessmentSnapshot();
+  const {
+    vivaSummary,
+    vivaPct,
+    hasMinViva,
+    hasDriveData,
+    allComplete,
+    drivingScore: driveScore,
+    finalScore: combinedScore,
+    drivePass,
+    vivaPass,
+    isEligible: isLicenseEligible,
+    isBorderline,
+    redLightJumps,
+    collisionCount,
+    hazardMissedCount: driveMissed,
+    hazardHandledCount: driveHandled,
+    totalSituations,
+    totalHandled,
+    totalMissedOrHit,
+    avgReactSec,
+    onRoadPct,
+    alertnessPct,
+    avgFixationMs,
+    avgDwellMs,
+    pillars,
+    unifiedEncounters,
+    allViolations,
+  } = snap;
 
-  const hasDriveData = driveHistory.length > 0 || driveViolations.length > 0;
-  const hasMinViva = vivaSummary.answered >= 5;
-  const vivaPct = vivaSummary.answered > 0 ? vivaSummary.scorePct : 0;
+  const pillarsHtml = `
+    <div class="pillar-grid">
+      ${pillars.map((p) => {
+        const cls = p.score >= 70 ? 'good' : (p.score >= 50 ? 'warn' : 'bad');
+        return `
+          <div class="pillar-row">
+            <div class="pillar-top">
+              <div><span class="pillar-name">${p.name}</span><span class="pillar-weight">(${p.weight})</span></div>
+              <span class="pillar-score ${cls}">${p.score} / 100</span>
+            </div>
+            <div class="pillar-track"><div class="pillar-fill ${cls}" style="width: ${p.score}%;"></div></div>
+            <div class="pillar-desc">${p.desc}</div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
 
-  const combinedScore = Math.round((driveScore * 0.70 + vivaPct * 0.30) * 10) / 10;
-  const drivePass = hasDriveData && driveScore >= 75 && driveMissed <= 1;
-  const vivaPass = hasMinViva && vivaPct >= 75;
-  const allComplete = hasDriveData && hasMinViva;
-  const isLicenseEligible = allComplete && drivePass && vivaPass && combinedScore >= 75;
+  const eyeStripHtml = `
+    <div class="eye-summary-strip">
+      <div class="eye-kpi">
+        <span class="eye-kpi-lbl">Eyes on Road</span>
+        <span class="eye-kpi-val">${onRoadPct}%</span>
+        <span class="eye-kpi-hint">Target ≥ 80%</span>
+      </div>
+      <div class="eye-kpi">
+        <span class="eye-kpi-lbl">Focus Hold (Dwell)</span>
+        <span class="eye-kpi-val">${avgDwellMs !== null ? `${(avgDwellMs / 1000).toFixed(2)}s` : 'Steady'}</span>
+        <span class="eye-kpi-hint">Target ≥ 0.45s</span>
+      </div>
+      <div class="eye-kpi">
+        <span class="eye-kpi-lbl">Spot Time (Fixation)</span>
+        <span class="eye-kpi-val">${avgFixationMs !== null ? `${(avgFixationMs / 1000).toFixed(2)}s` : 'Ready'}</span>
+        <span class="eye-kpi-hint">Target ≤ 1.20s</span>
+      </div>
+      <div class="eye-kpi">
+        <span class="eye-kpi-lbl">Eyes-Open Alertness</span>
+        <span class="eye-kpi-val">${alertnessPct}%</span>
+        <span class="eye-kpi-hint">${alertnessPct >= 80 ? 'Alert' : 'Drowsy warning'}</span>
+      </div>
+    </div>
+  `;
 
   if (eligBanner) {
     let statusCls = 'pending';
@@ -3159,51 +3651,62 @@ export function renderDrivingTestScorecard() {
 
     if (!allComplete) {
       const missing = [];
-      if (!hasDriveData) missing.push('face at least 1 road hazard');
+      if (!hasDriveData) missing.push('drive through at least 1 road hazard or sign');
       if (!hasMinViva) missing.push(`answer ${Math.max(1, 5 - vivaSummary.answered)} more Viva question${5 - vivaSummary.answered === 1 ? '' : 's'} (min 5)`);
-      reason = `To decide license eligibility, please ${missing.join(' and ')}.`;
+      reason = `Complete both parts to finalize your license result: ${missing.join(' and ')}.`;
     } else if (isLicenseEligible) {
       statusCls = 'eligible';
-      headline = 'ELIGIBLE FOR DRIVING LICENSE';
-      reason = `Passed both practical hazards (${driveScore}/100) and rules viva (${vivaPct}%) with a final weighted score of ${combinedScore}/100 (pass mark: 75).`;
+      headline = 'PASSED · ELIGIBLE FOR DRIVING LICENSE';
+      reason = `Strong performance across road driving (${driveScore}/100) and rules quiz (${vivaPct}%) — final combined score ${combinedScore}/100 (pass mark: 70).`;
+    } else if (isBorderline) {
+      statusCls = 'pending';
+      headline = 'BORDERLINE · RETEST RECOMMENDED';
+      const issues = [];
+      if (driveScore < 65) issues.push(`driving score ${driveScore}/100 (needs ≥ 65)`);
+      if (redLightJumps > 0) issues.push(`${redLightJumps} red-light jump${redLightJumps === 1 ? '' : 's'}`);
+      if (collisionCount > 1) issues.push(`${collisionCount} collisions (max 1)`);
+      if (vivaPct < 60) issues.push(`viva score ${vivaPct}% (needs ≥ 60%)`);
+      if (combinedScore < 70) issues.push(`final score ${combinedScore}/100 (needs ≥ 70)`);
+      reason = `Almost there — review: ${issues.join(', ')}.`;
     } else {
       statusCls = 'not-eligible';
-      headline = 'NOT ELIGIBLE · RETEST REQUIRED';
+      headline = 'FAILED · RETEST REQUIRED';
       const fails = [];
-      if (driveScore < 75) fails.push(`driving score ${driveScore}/100 (needs ≥ 75)`);
-      if (driveMissed > 1) fails.push(`${driveMissed} missed hazards (max 1 allowed)`);
-      if (vivaPct < 75) fails.push(`viva score ${vivaPct}% (needs ≥ 75%)`);
-      if (combinedScore < 75 && fails.length === 0) fails.push(`combined score ${combinedScore}/100 (needs ≥ 75)`);
-      reason = `Did not meet standard threshold: ${fails.join(', ')}.`;
+      if (driveScore < 65) fails.push(`driving score ${driveScore}/100 (needs ≥ 65)`);
+      if (redLightJumps > 0) fails.push(`${redLightJumps} red-light jump${redLightJumps === 1 ? '' : 's'}`);
+      if (collisionCount > 1) fails.push(`${collisionCount} collisions (max 1)`);
+      if (vivaPct < 60) fails.push(`viva score ${vivaPct}% (needs ≥ 60%)`);
+      if (combinedScore < 70 && fails.length === 0) fails.push(`final score ${combinedScore}/100 (needs ≥ 70)`);
+      reason = `Below safe pass threshold: ${fails.join(', ')}.`;
     }
 
     eligBanner.className = `elig-banner ${statusCls}`;
     eligBanner.innerHTML = `
       <div class="elig-top">
         <div>
-          <span class="elig-kicker">LICENSE ELIGIBILITY DECISION · RTO BENCHMARK (≥ 75%)</span>
+          <span class="elig-kicker">PASS THRESHOLD · FINAL ≥ 70 · DRIVING ≥ 65 · VIVA ≥ 60%</span>
           <div class="elig-headline">${headline}</div>
         </div>
         <div class="elig-final-box">
-          <span class="elig-final-num">${allComplete ? combinedScore : '—'}</span>
-          <span class="elig-final-sub">${allComplete ? 'FINAL / 100' : 'INCOMPLETE'}</span>
+          <span class="elig-final-num">${allComplete ? combinedScore : (hasDriveData || vivaSummary.answered > 0 ? combinedScore : '—')}</span>
+          <span class="elig-final-sub">${allComplete ? 'FINAL / 100' : 'PARTIAL'}</span>
         </div>
       </div>
       <div class="elig-breakdown">
         <div class="elig-part ${hasDriveData ? (drivePass ? 'ok' : 'fail') : ''}">
-          <span class="ep-lbl">Driving &amp; Hazards (70%)</span>
+          <span class="ep-lbl">Driving &amp; Eye Focus (70%)</span>
           <span class="ep-val">${hasDriveData ? `${driveScore}/100` : 'Pending'}</span>
-          <span class="ep-rule">${driveMissed > 1 ? `${driveMissed} missed (max 1)` : 'Pass ≥ 75'}</span>
+          <span class="ep-rule">${redLightJumps > 0 ? `${redLightJumps} red light skipped` : 'Pass ≥ 65'}</span>
         </div>
         <div class="elig-part ${hasMinViva ? (vivaPass ? 'ok' : 'fail') : ''}">
           <span class="ep-lbl">Traffic Rules Viva (30%)</span>
           <span class="ep-val">${vivaSummary.answered > 0 ? `${vivaPct}% (${vivaSummary.answered}/5+ Qs)` : 'Pending'}</span>
-          <span class="ep-rule">Pass ≥ 75%</span>
+          <span class="ep-rule">Pass ≥ 60%</span>
         </div>
-        <div class="elig-part ${allComplete ? (combinedScore >= 75 ? 'ok' : 'fail') : ''}">
-          <span class="ep-lbl">Weighted Total</span>
+        <div class="elig-part ${allComplete ? (combinedScore >= 70 ? 'ok' : 'fail') : ''}">
+          <span class="ep-lbl">Combined Score</span>
           <span class="ep-val">${allComplete ? `${combinedScore}/100` : '—'}</span>
-          <span class="ep-rule">Pass ≥ 75</span>
+          <span class="ep-rule">Pass ≥ 70</span>
         </div>
       </div>
       <div class="elig-reason">${reason}</div>
@@ -3217,43 +3720,23 @@ export function renderDrivingTestScorecard() {
   if (activeScorecardTab === 'FINAL') {
     if (summaryRowEl) summaryRowEl.style.display = 'none';
     if (titleEl) titleEl.textContent = 'FINAL DRIVING LICENSE SCORECARD';
-    if (subtitleEl) subtitleEl.textContent = 'Combined result from Driving & Hazards Test (70%) + Traffic Rules Viva (30%)';
-    if (checklistTitleEl) checklistTitleEl.textContent = 'COMPLETE ASSESSMENT SUMMARY:';
+    if (subtitleEl) subtitleEl.textContent = 'Combined result from Road Driving & Eye Focus (70%) + Traffic Rules Viva (30%)';
+    if (checklistTitleEl) checklistTitleEl.textContent = 'SCORE BREAKDOWN IN PLAIN ENGLISH:';
 
-    const reactionTimes = driveHistory.filter((h) => h.reactedInTime && h.reactionMs).map((h) => h.reactionMs);
-    const avgReactSec = reactionTimes.length > 0
-      ? (reactionTimes.reduce((a, b) => a + b, 0) / reactionTimes.length / 1000).toFixed(2)
-      : null;
-    const driveHandled = driveHistory.filter((h) => h.reactedInTime).length;
-
-    const CAT_NAMES = {
-      TRAFFIC_LIGHT: 'Traffic Signals',
-      PEDESTRIAN: 'Pedestrian Crossings',
-      POTHOLE: 'Potholes & Rough Roads',
-      SIGN_ZONE: 'Sharp Turns & Caution Zones',
-      STOP_SIGN: 'Road Signs & Stops',
-      TWO_WHEELER: 'Cyclists & Two-Wheelers',
-      VEHICLE: 'Nearby Traffic & Merging',
-    };
-
-    const driveItemsHtml = driveHistory.length > 0
-      ? driveHistory.map((item, idx) => {
-          const roadName = item.clipLabel || 'Road Drive';
-          const act = item.reactedInTime
-            ? `Braked in ${(item.reactionMs / 1000).toFixed(2)}s · ${item.quizCorrect ? 'Correct reason' : 'Wrong reason (-5 pts)'}`
-            : 'Did not brake (-15 pts)';
-          const cls = !item.reactedInTime ? 'bad' : (item.quizCorrect ? 'good' : 'warn');
-          const pill = !item.reactedInTime ? 'MISSED' : (item.quizCorrect ? 'SAFE' : 'REVIEW');
+    const driveItemsHtml = unifiedEncounters.length > 0
+      ? unifiedEncounters.slice(-20).reverse().map((item, idx) => {
+          const cls = item.passed ? 'good' : (item.penaltyPoints >= 25 ? 'bad' : 'warn');
+          const pill = item.passed ? 'SAFE' : (item.penaltyPoints >= 25 ? 'CRASH / HIGH' : 'MISSED');
           return `
             <div class="rpt-item-row">
               <div class="rpt-item-left">
-                <div class="rpt-item-title">${idx + 1}. ${CAT_NAMES[item.type] || item.label} <span class="rpt-road-tag">${roadName}</span></div>
-                <div class="rpt-item-sub">${item.label} · ${act}</div>
+                <div class="rpt-item-title">${idx + 1}. ${item.label}</div>
+                <div class="rpt-item-sub">${item.note}</div>
               </div>
               <span class="rpt-pill ${cls}">${pill}</span>
             </div>`;
         }).join('')
-      : `<div class="rpt-empty"><div class="rpt-empty-title">No road scenarios completed yet</div><p>Drive through hazards in the road video to record your practical score.</p></div>`;
+      : `<div class="rpt-empty"><div class="rpt-empty-title">No road situations recorded yet</div><p>Drive through signs, traffic lights, and hazards to record your practical score.</p></div>`;
 
     const vivaItems = indianTrafficRules.getItemizedReview().filter((i) => i.isAnswered);
     const vivaItemsHtml = vivaItems.length > 0
@@ -3261,7 +3744,7 @@ export function renderDrivingTestScorecard() {
           <div class="rpt-item-row">
             <div class="rpt-item-left">
               <div class="rpt-item-title">Q${it.index}. ${it.title}</div>
-              <div class="rpt-item-sub">${it.isCorrect ? `Answered correctly: ${it.candidateAnswerText}` : `Your answer: ${it.candidateAnswerText} · Correct: ${it.correctAnswerText}`}</div>
+              <div class="rpt-item-sub">${it.isCorrect ? `Correct: ${it.candidateAnswerText}` : `Your answer: ${it.candidateAnswerText} · Correct: ${it.correctAnswerText}`}</div>
             </div>
             <span class="rpt-pill ${it.isCorrect ? 'good' : 'bad'}">${it.isCorrect ? '+1' : '0'}</span>
           </div>`).join('')
@@ -3272,27 +3755,33 @@ export function renderDrivingTestScorecard() {
         <div class="final-two-col">
           <div class="final-test-card ${hasDriveData ? (drivePass ? 'pass' : 'fail') : ''}">
             <div class="ftc-top">
-              <span class="ftc-title">Driving &amp; Hazards Test</span>
+              <span class="ftc-title">Road Driving &amp; Eye Focus</span>
               <span class="rpt-pill ${hasDriveData ? (drivePass ? 'good' : 'bad') : 'warn'}">${hasDriveData ? (drivePass ? 'PASS' : 'FAIL') : 'PENDING'}</span>
             </div>
             <div class="ftc-score">${hasDriveData ? `${driveScore} / 100` : '—'} <small>Weight: 70%</small></div>
-            <div class="ftc-meta">Scenarios: ${driveHistory.length} · Stopped: ${driveHandled} · Missed: ${driveMissed} · Avg: ${avgReactSec ? `${avgReactSec}s` : '—'}</div>
+            <div class="ftc-meta">Handled: ${totalHandled} · Missed/Hit: ${totalMissedOrHit} · Avg reaction: ${avgReactSec ? `${avgReactSec}s` : '—'}</div>
           </div>
 
           <div class="final-test-card ${hasMinViva ? (vivaPass ? 'pass' : 'fail') : ''}">
             <div class="ftc-top">
               <span class="ftc-title">Traffic Rules Viva</span>
-              <span class="rpt-pill ${hasMinViva ? (vivaPass ? 'good' : 'bad') : 'warn'}">${hasMinViva ? (vivaPass ? 'PASS' : 'FAIL') : 'PENDING'}</span>
+              <span class="rpt-pill ${hasMinViva ? (vivaPass ? 'good' : 'fail') : 'warn'}">${hasMinViva ? (vivaPass ? 'PASS' : 'FAIL') : 'PENDING'}</span>
             </div>
             <div class="ftc-score">${vivaSummary.answered > 0 ? `${vivaPct}%` : '—'} <small>Weight: 30%</small></div>
             <div class="ftc-meta">Correct: ${vivaSummary.correct} / ${vivaSummary.answered} answered (min 5 Qs) · Grade: ${vivaSummary.answered > 0 ? vivaSummary.grade : '—'}</div>
           </div>
         </div>
 
-        <div class="rpt-subhead">Part 1 · Road Scenarios Encountered (${driveHistory.length})</div>
+        <div class="rpt-subhead">How Your Driving Score Is Calculated</div>
+        ${pillarsHtml}
+
+        <div class="rpt-subhead">Eye Focus Summary</div>
+        ${eyeStripHtml}
+
+        <div class="rpt-subhead">Recent Road &amp; Sign Moments (${unifiedEncounters.length})</div>
         ${driveItemsHtml}
 
-        <div class="rpt-subhead">Part 2 · Traffic Rules Viva Review (${vivaItems.length})</div>
+        <div class="rpt-subhead">Traffic Rules Viva Review (${vivaItems.length})</div>
         ${vivaItemsHtml}
       `;
     }
@@ -3434,32 +3923,21 @@ export function renderDrivingTestScorecard() {
   }
 
   // =========================================================================
-  // TAB 2: SCENARIO-BASED DRIVING REPORT (PLAIN LANGUAGE, REAL EVENTS ONLY!)
+  // TAB 2: PLAIN-LANGUAGE DRIVING & EYE FOCUS REPORT (3D + VIDEO + SIGNS)
   // =========================================================================
-  const summary = getVideoTestSummary();
-  const history = summary.history || [];
-  const allViolations = ruleEngine.getViolations ? ruleEngine.getViolations() : [];
-  // Filter real road violations (ignore quiz bookkeeping duplicates already shown inside history)
-  const roadViolations = allViolations.filter(
-    (v) => v.type !== 'HAZARD_MISSED' && v.type !== 'WRONG_REASONING'
-  );
-
-  const realScore = ruleEngine.calculateDriverScore ? ruleEngine.calculateDriverScore() : 100;
-  const totalScenarios = history.length;
-  const handledCount = history.filter((h) => h.reactedInTime).length;
-  const missedCount = history.filter((h) => !h.reactedInTime).length;
-  const reactionTimes = history.filter((h) => h.reactedInTime && h.reactionMs).map((h) => h.reactionMs);
-  const avgReactSec = reactionTimes.length > 0
-    ? (reactionTimes.reduce((a, b) => a + b, 0) / reactionTimes.length / 1000).toFixed(2)
-    : null;
+  const realScore = driveScore;
+  const totalScenarios = totalSituations;
+  const handledCount = totalHandled;
+  const missedCount = totalMissedOrHit;
+  const roadViolations = allViolations;
 
   if (titleEl) titleEl.textContent = 'DRIVING & HAZARD REPORT';
-  if (subtitleEl) subtitleEl.textContent = 'Simple summary based only on the roads and hazards you actually faced';
-  if (verdictLabelEl) verdictLabelEl.textContent = 'Overall Result';
+  if (subtitleEl) subtitleEl.textContent = 'Plain-language breakdown of signals, speed, hazards, and eye focus';
+  if (verdictLabelEl) verdictLabelEl.textContent = 'Driving Result';
 
-  const hasActivity = totalScenarios > 0 || roadViolations.length > 0;
-  const isPass = hasActivity && realScore >= 75;
-  const isWarn = hasActivity && realScore >= 50 && realScore < 75;
+  const hasActivity = hasDriveData;
+  const isPass = hasActivity && drivePass;
+  const isWarn = hasActivity && !isPass && realScore >= 50;
 
   if (scoreEl) scoreEl.textContent = hasActivity ? realScore : '—';
   if (scoreUnitEl) scoreUnitEl.textContent = hasActivity ? '/ 100' : 'NOT STARTED';
@@ -3471,7 +3949,7 @@ export function renderDrivingTestScorecard() {
 
   if (verdictEl) {
     if (!hasActivity) {
-      verdictEl.textContent = 'No Hazards Faced Yet';
+      verdictEl.textContent = 'No Road Activity Yet';
       verdictEl.className = 'verdict-tag';
       verdictEl.style.background = 'rgba(148, 163, 184, 0.14)';
       verdictEl.style.color = '#cbd5e1';
@@ -3495,126 +3973,74 @@ export function renderDrivingTestScorecard() {
 
   if (timeEl) {
     if (!hasActivity) {
-      timeEl.textContent = 'Drive on any road clip to start building your report.';
+      timeEl.textContent = 'Drive through signs, traffic lights, and hazards to start building your report.';
     } else {
-      const reactNote = avgReactSec ? ` · Avg reaction: ${avgReactSec}s` : '';
-      timeEl.textContent = `You faced ${totalScenarios} road situation${totalScenarios === 1 ? '' : 's'} — handled ${handledCount}, missed ${missedCount}${reactNote}.`;
+      const reactNote = avgReactSec ? ` · Avg response: ${avgReactSec}s` : '';
+      timeEl.textContent = `Handled ${handledCount} of ${totalScenarios} road moment${totalScenarios === 1 ? '' : 's'} — ${missedCount} missed/hit${reactNote} · Pass mark: 65/100.`;
     }
   }
 
   if (checklistTitleEl) {
-    checklistTitleEl.textContent = hasActivity ? 'SCENARIOS YOU ENCOUNTERED:' : 'REPORT STATUS:';
+    checklistTitleEl.textContent = hasActivity ? 'DRIVING & EYE FOCUS BREAKDOWN:' : 'REPORT STATUS:';
   }
-
-  // Friendly category labels
-  const CAT_LABELS = {
-    TRAFFIC_LIGHT: 'Traffic Signals',
-    PEDESTRIAN: 'Pedestrian Crossings',
-    POTHOLE: 'Potholes & Rough Roads',
-    SIGN_ZONE: 'Sharp Turns & Caution Zones',
-    STOP_SIGN: 'Road Signs & Stops',
-    TWO_WHEELER: 'Cyclists & Two-Wheelers',
-    VEHICLE: 'Nearby Traffic & Merging',
-  };
 
   if (checklistEl) {
     if (!hasActivity) {
       checklistEl.innerHTML = `
         <div class="rpt-empty">
           <div class="rpt-empty-title">No road situations recorded yet</div>
-          <p>As you drive through traffic lights, crossings, sharp turns, potholes, and busy roads, each moment will be scored here in plain language — with tips on what went well and what to improve.</p>
+          <p>As you drive through traffic lights, road signs, crossings, and hazards, every moment will be scored here in plain language — with eye-focus stats and tips.</p>
         </div>
       `;
     } else {
-      // 1. Quick clean 4-tile summary strip
       const statsHtml = `
         <div class="rpt-kpi-strip">
-          <div class="rpt-kpi"><span class="rpt-kpi-val">${totalScenarios}</span><span class="rpt-kpi-lbl">Situations Faced</span></div>
-          <div class="rpt-kpi"><span class="rpt-kpi-val teal">${handledCount}</span><span class="rpt-kpi-lbl">Stopped Safely</span></div>
-          <div class="rpt-kpi"><span class="rpt-kpi-val red">${missedCount}</span><span class="rpt-kpi-lbl">Missed Hazards</span></div>
+          <div class="rpt-kpi"><span class="rpt-kpi-val">${totalScenarios}</span><span class="rpt-kpi-lbl">Moments Faced</span></div>
+          <div class="rpt-kpi"><span class="rpt-kpi-val teal">${handledCount}</span><span class="rpt-kpi-lbl">Handled Safely</span></div>
+          <div class="rpt-kpi"><span class="rpt-kpi-val red">${missedCount}</span><span class="rpt-kpi-lbl">Missed / Hits</span></div>
           <div class="rpt-kpi"><span class="rpt-kpi-val">${avgReactSec ? `${avgReactSec}s` : '—'}</span><span class="rpt-kpi-lbl">Avg. Reaction</span></div>
         </div>
       `;
 
-      // 2. Group ONLY the categories the student actually met
-      const groups = new Map();
-      history.forEach((item) => {
-        const key = item.type || 'VEHICLE';
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(item);
-      });
-
-      const categoryCardsHtml = [...groups.entries()].map(([key, items]) => {
-        const ok = items.filter((x) => x.reactedInTime).length;
-        const miss = items.length - ok;
-        const label = CAT_LABELS[key] || 'Road Hazards';
-        const statusCls = miss === 0 ? 'good' : (ok > 0 ? 'warn' : 'bad');
-        const statusText = miss === 0 ? 'Safe' : (ok > 0 ? 'Mixed' : 'Missed');
-        const note = miss === 0
-          ? `Handled all ${items.length} calmly and on time.`
-          : (ok > 0 ? `Handled ${ok} of ${items.length} — missed ${miss}. Stay alert early.` : `Missed ${miss} time${miss === 1 ? '' : 's'} — scan further ahead in this type of road.`);
-        return `
-          <div class="rpt-cat-row">
-            <div class="rpt-cat-left">
-              <div class="rpt-cat-name">${label} <span class="rpt-cat-count">(${items.length})</span></div>
-              <div class="rpt-cat-note">${note}</div>
-            </div>
-            <span class="rpt-pill ${statusCls}">${statusText}</span>
-          </div>
-        `;
-      }).join('');
-
-      // 3. Individual scenario history rows (plain English!)
-      const itemsHtml = history.map((item, idx) => {
-        const roadName = item.clipLabel || 'Road Drive';
-        const actionText = item.reactedInTime
-          ? `Braked in ${(item.reactionMs / 1000).toFixed(2)}s · ${item.quizCorrect ? 'Good reason' : 'Wrong reason (-5 pts)'}`
-          : 'Did not brake (-15 pts)';
-        const cls = !item.reactedInTime ? 'bad' : (item.quizCorrect ? 'good' : 'warn');
-        const pill = !item.reactedInTime ? 'MISSED' : (item.quizCorrect ? 'SAFE' : 'REVIEW');
+      const itemsHtml = unifiedEncounters.length > 0 ? unifiedEncounters.slice(-25).reverse().map((item, idx) => {
+        const cls = item.passed ? 'good' : (item.penaltyPoints >= 25 ? 'bad' : 'warn');
+        const pill = item.passed ? 'SAFE' : (item.penaltyPoints >= 25 ? 'CRASH / HIGH' : 'MISSED');
         return `
           <div class="rpt-item-row">
             <div class="rpt-item-left">
-              <div class="rpt-item-title">${idx + 1}. ${item.label} <span class="rpt-road-tag">${roadName}</span></div>
-              <div class="rpt-item-sub">${actionText}</div>
+              <div class="rpt-item-title">${idx + 1}. ${item.label}</div>
+              <div class="rpt-item-sub">${item.note}</div>
             </div>
             <span class="rpt-pill ${cls}">${pill}</span>
           </div>
         `;
-      }).join('');
+      }).join('') : '';
 
-      // 4. Real road violations from 3D Sim / CARLA (only shown if any happened!)
       const vioHtml = roadViolations.length > 0 ? `
-        <div class="rpt-subhead">Other Road Events (${roadViolations.length})</div>
-        ${roadViolations.map((v) => `
+        <div class="rpt-subhead">All Recorded Alerts &amp; Deductions (${roadViolations.length})</div>
+        ${roadViolations.slice(-25).reverse().map((v) => `
           <div class="rpt-item-row">
             <div class="rpt-item-left">
               <div class="rpt-item-title">${v.title}</div>
-              <div class="rpt-item-sub">${v.description || 'Rule violation recorded'} (-${v.penaltyPoints || 10} pts)</div>
+              <div class="rpt-item-sub">${v.description || 'Rule violation recorded'}</div>
             </div>
             <span class="rpt-pill bad">-${v.penaltyPoints || 10} pts</span>
           </div>
         `).join('')}
       ` : '';
 
-      // 5. Simple friendly tip based on weakest category
-      let weakest = null;
-      let mostMissed = 0;
-      for (const [k, items] of groups.entries()) {
-        const m = items.filter((x) => !x.reactedInTime).length;
-        if (m > mostMissed) {
-          mostMissed = m;
-          weakest = CAT_LABELS[k] || 'road hazards';
-        }
-      }
-      const tipText = mostMissed > 0
-        ? `Tip for next drive: Pay extra attention around ${weakest.toLowerCase()} — try scanning farther down the road before reaching them.`
-        : (totalScenarios > 0 ? 'Great job — you stayed alert and reacted safely to every hazard you encountered.' : 'Keep driving to collect hazard scenarios for personalized feedback.');
+      const weakestPillar = [...pillars].sort((a, b) => a.score - b.score)[0];
+      const tipText = weakestPillar && weakestPillar.score < 85
+        ? `Biggest area to improve: ${weakestPillar.name} (${weakestPillar.score}/100). ${weakestPillar.desc}`
+        : 'Great job! You stayed alert, watched the road, obeyed signs, and reacted calmly.';
 
       checklistEl.innerHTML = `
         ${statsHtml}
-        ${categoryCardsHtml ? `<div class="rpt-subhead">Performance by Road &amp; Hazard Type</div>${categoryCardsHtml}` : ''}
-        ${itemsHtml ? `<div class="rpt-subhead">Situation-by-Situation Log</div>${itemsHtml}` : ''}
+        <div class="rpt-subhead">5-Pillar Driving Score</div>
+        ${pillarsHtml}
+        <div class="rpt-subhead">Eye Focus &amp; Timing (Plain English)</div>
+        ${eyeStripHtml}
+        ${itemsHtml ? `<div class="rpt-subhead">Road &amp; Sign Log</div>${itemsHtml}` : ''}
         ${vioHtml}
         <div class="rpt-tip-box">${tipText}</div>
       `;
@@ -3651,12 +4077,20 @@ export function handleGearShift(gear) {
 
 export function handleReset() {
   testStartTime = performance.now();
+  resetSimDriveLog();
   resetVideoDrivingState();
   resetCarsPassedCount();
   resetVideoTestHistory();
   handleSeatbeltToggle(car.getSeatbeltStatus());
   const toast = document.getElementById('live-violation-toast');
   if (toast) toast.style.display = 'none';
+  const feed = document.getElementById('game-score-feed');
+  if (feed) feed.innerHTML = '';
+  const banner = document.getElementById('video-reaction-banner');
+  if (banner) banner.style.display = 'none';
+  const shModal = document.getElementById('sim-hazard-modal');
+  if (shModal) shModal.classList.remove('active');
+  activeSimHazardFailure = null;
 }
 
 export function isSimPlaying() {
@@ -3668,7 +4102,9 @@ export function isSimPlaying() {
   const welcomeOpen = Boolean(wm && wm.classList.contains('active'));
   const ic = document.getElementById('inline-calib-overlay');
   const calibOpen = Boolean(ic && ic.style.display !== 'none');
-  return isPlaying && !isEyesCurrentlyPaused() && !onCover && !onLanding && !welcomeOpen && !calibOpen;
+  const rqModal = document.getElementById('reaction-quiz-modal');
+  const rqOpen = Boolean(rqModal && rqModal.classList.contains('active'));
+  return isPlaying && !isEyesCurrentlyPaused() && !onCover && !onLanding && !welcomeOpen && !calibOpen && !rqOpen && !isSimHazardModalOpen();
 }
 
 export function toggleDebug() {
@@ -3683,22 +4119,226 @@ export function toggleRulesDebug() {
   }
 }
 
-let violationToastTimer = null;
+// =========================================================================
+// 3D SIMULATION HAZARD WARNING MODAL ("WHY DIDN'T YOU...?")
+// =========================================================================
+let activeSimHazardFailure = null;
+
+const SIM_HAZARD_REFLECTION_OPTIONS = [
+  'I was distracted or did not notice the hazard in time',
+  'I was driving too fast to brake or steer safely',
+  'I expected the other vehicle / pedestrian to move out of the way',
+  'I pressed the wrong key or reacted too late',
+];
+
+const SIM_HAZARD_META = {
+  ONCOMING_CAR: {
+    citation: 'LHT Rule · Head-On Avoidance',
+    question: (f) => `You encountered an oncoming vehicle (${f.hazardName}) directly in your lane at ${f.speedKmh} km/h. Why didn't you brake [S/Space] or steer clear [A/D]?`,
+    takeaway: 'When an oncoming vehicle enters your lane, immediately ease off throttle, apply progressive braking [S / Space], and steer smoothly out of the collision path while checking clearance.',
+  },
+  VEHICLE_AHEAD: {
+    citation: '3-Second Rule · Defensive Driving',
+    question: (f) => `You closed in on ${f.hazardName} ahead at ${f.speedKmh} km/h. Why didn't you slow down [S/Space] or change lanes safely?`,
+    takeaway: 'Maintain a 3-second following buffer behind vehicles ahead. Brake early with [S / Space] or smoothly steer around when the adjacent lane is clear.',
+  },
+  PEDESTRIAN: {
+    citation: 'MVA 2019 · IRC:67 Rule 11',
+    question: (f) => `A pedestrian (${f.hazardName}) was crossing the road ahead while you moved at ${f.speedKmh} km/h. Why didn't you brake [S/Space] to yield?`,
+    takeaway: 'Pedestrians always hold legal right-of-way at crossings. Press [S] or [Space] immediately to come to a controlled halt and scan both curbs before proceeding.',
+  },
+  CYCLIST: {
+    citation: 'IRC:67 · Mixed Traffic Margin',
+    question: (f) => `A cyclist (${f.hazardName}) entered your path at ${f.speedKmh} km/h. Why didn't you brake [S/Space] or steer clear with safe margin?`,
+    takeaway: 'Cyclists and two-wheelers lack protective crumple zones and may swerve unexpectedly. Slow down early and maintain ≥ 1.5 m lateral clearance.',
+  },
+  CONES: {
+    citation: 'Work Zone · IRC:67 Cautionary',
+    question: (f) => `Orange traffic cones (${f.hazardName}) blocked your lane at ${f.speedKmh} km/h. Why didn't you steer around [A/D] or brake [S/Space]?`,
+    takeaway: 'Traffic cones signal active road hazards or workers ahead. Reduce speed early and smoothly steer into the clear lane well before reaching them.',
+  },
+  BARRIER: {
+    citation: 'Road Closure · Defensive Driving',
+    question: (f) => `A road construction barrier (${f.hazardName}) blocked your lane at ${f.speedKmh} km/h. Why didn't you brake [S/Space] or steer around it [A/D]?`,
+    takeaway: 'Always scan 12–15 seconds ahead so lane closures and barriers never surprise you. Decelerate early and change lanes smoothly.',
+  },
+  RED_LIGHT: {
+    citation: 'Section 119 / 177 · MVA 2019',
+    question: (f) => `You crossed an intersection on a RED traffic signal at ${f.speedKmh} km/h. Why didn't you stop before the solid white line?`,
+    takeaway: 'A RED signal mandates a full stop behind the solid white line. Jumping a red light risks severe T-bone collisions and endangers crossing pedestrians.',
+  },
+  STOP_SIGN: {
+    citation: 'Section 119 · MVA 2019 / IRC:67',
+    question: (f) => `You passed a Mandatory STOP sign at ${f.speedKmh} km/h without stopping. Why didn't you bring the vehicle to a complete halt?`,
+    takeaway: 'An octagonal red STOP sign legally requires a full standstill before proceeding. Check cross traffic and pedestrians on both sides before moving again.',
+  },
+  GO_SLOW: {
+    citation: 'IRC:67 Cautionary Sign · Junction Zone',
+    question: (f) => `You drove past the "GO SLOW — JUNCTION AHEAD" sign at ${f.speedKmh} km/h. Why didn't you reduce speed below 35 km/h?`,
+    takeaway: 'A yellow diamond GO SLOW sign warns of an approaching intersection or hazard. Decelerating early cuts stopping distance drastically and preserves control.',
+  },
+  SCHOOL_ZONE: {
+    citation: 'IRC:67 · School Zone Speed Limit',
+    question: (f) => `You entered the 30 km/h School Zone at ${f.speedKmh} km/h. Why didn't you slow down to the posted 30 km/h limit?`,
+    takeaway: 'Children can step onto the roadway unpredictably. At 30 km/h stopping distance is roughly half of 50 km/h (~13 m vs ~27 m), dramatically reducing fatality risk.',
+  },
+  ZEBRA_CROSSING: {
+    citation: 'MVA 2019 · Pedestrian Right-of-Way',
+    question: (f) => `You passed the Zebra Crossing sign at ${f.speedKmh} km/h without slowing down. Why didn't you decelerate and prepare to yield?`,
+    takeaway: 'Always slow down approaching a zebra crossing and scan both curbs. Be ready to brake firmly [S / Space] whenever pedestrians approach or cross.',
+  },
+  GIVE_WAY: {
+    citation: 'IRC:67 · Priority & Yield Rule',
+    question: (f) => `You passed the Give Way (Yield) sign at ${f.speedKmh} km/h without slowing down. Why didn't you prepare to yield to cross traffic?`,
+    takeaway: 'An inverted red triangle GIVE WAY sign requires slowing down, checking oncoming/merging traffic, and stopping if there is no safe gap.',
+  },
+};
+
+function isSimHazardModalOpen() {
+  const m = document.getElementById('sim-hazard-modal');
+  return Boolean(m && m.classList.contains('active'));
+}
+
+function openSimHazardWarning(failure) {
+  const modal = document.getElementById('sim-hazard-modal');
+  if (!modal || !failure) return;
+
+  activeSimHazardFailure = failure;
+  const meta = SIM_HAZARD_META[failure.hazardType] || SIM_HAZARD_META.VEHICLE_AHEAD;
+  const isCollision = failure.outcomeType === 'COLLISION';
+  const pts = failure.penaltyPoints || (isCollision ? 30 : 15);
+
+  const badge = document.getElementById('sh-verdict-badge');
+  const citation = document.getElementById('sh-citation');
+  const scenarioLbl = document.getElementById('sh-scenario-label');
+  const titleEl = document.getElementById('sh-question-title');
+  const qText = document.getElementById('sh-question-text');
+  const optsEl = document.getElementById('sh-options-list');
+  const expBox = document.getElementById('sh-explanation-box');
+  const expText = document.getElementById('sh-explanation-text');
+  const contBtn = document.getElementById('btn-sh-continue');
+
+  if (badge) {
+    badge.className = 'rq-verdict-badge fail';
+    badge.textContent = `${isCollision ? 'COLLISION' : 'HAZARD MISSED'} · -${pts} pts`;
+  }
+  if (citation) citation.textContent = meta.citation;
+  if (scenarioLbl) {
+    scenarioLbl.textContent = `Scenario: ${failure.hazardName} · ${failure.speedKmh} km/h${failure.distM > 0 ? ` (${failure.distM}m ahead)` : ''}`;
+  }
+  if (titleEl) {
+    titleEl.textContent = isCollision
+      ? `Warning — you hit ${failure.hazardName}!`
+      : `Warning — no reaction to ${failure.hazardName}!`;
+  }
+  if (qText) qText.textContent = meta.question(failure);
+  if (expBox) expBox.style.display = 'none';
+  if (expText) expText.textContent = meta.takeaway;
+  if (contBtn) contBtn.disabled = true;
+
+  if (optsEl) {
+    optsEl.innerHTML = SIM_HAZARD_REFLECTION_OPTIONS.map((opt, idx) => `
+      <button class="rq-option-btn" data-sh-idx="${idx}">
+        <span class="rq-opt-key">${String.fromCharCode(65 + idx)}</span>
+        <span>${opt}</span>
+      </button>
+    `).join('');
+
+    optsEl.querySelectorAll('.rq-option-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        optsEl.querySelectorAll('.rq-option-btn').forEach((b) => { b.disabled = true; });
+        btn.classList.add('wrong');
+        if (expBox) expBox.style.display = 'block';
+        if (contBtn) contBtn.disabled = false;
+        logRecentEvent('📝', `Reflection logged for ${failure.hazardName}`, 'Info');
+      });
+    });
+  }
+
+  modal.classList.add('active');
+}
+
+function closeSimHazardWarning() {
+  const modal = document.getElementById('sim-hazard-modal');
+  if (modal) modal.classList.remove('active');
+
+  if (activeSimHazardFailure && activeSimHazardFailure.hazardId) {
+    const pos = car.getPosition ? car.getPosition() : { z: lastKnownDistanceM };
+    clearCollidedHazard(activeSimHazardFailure.hazardId, pos.z);
+  }
+  activeSimHazardFailure = null;
+}
+
+// =========================================================================
+// GAME-STYLE SUBTLE SCORE DEDUCTION & REACTION FEED
+// =========================================================================
+function pushGameFeedItem({ badgeText, title, reason, variant = 'penalty', durationMs = 3800 }) {
+  const feed = document.getElementById('game-score-feed');
+  if (!feed) return;
+
+  const item = document.createElement('div');
+  item.className = `gsf-item ${variant}`;
+  item.innerHTML = `
+    <span class="gsf-badge">${badgeText}</span>
+    <div class="gsf-body">
+      <div class="gsf-title">${title}</div>
+      ${reason ? `<div class="gsf-reason">${reason}</div>` : ''}
+    </div>
+  `;
+
+  feed.prepend(item);
+  while (feed.children.length > 3) {
+    feed.removeChild(feed.lastChild);
+  }
+
+  setTimeout(() => {
+    item.classList.add('gsf-out');
+    setTimeout(() => {
+      if (item.parentNode) item.parentNode.removeChild(item);
+    }, 360);
+  }, durationMs);
+}
+
+function triggerScoreDeltaPop(deltaText, isNegative = true) {
+  const el = document.getElementById('stat-score-delta');
+  const tile = document.getElementById('es-tile-score');
+  if (el) {
+    el.textContent = deltaText;
+    el.className = 'score-delta-pop';
+    void el.offsetWidth;
+    el.classList.add(isNegative ? 'show-neg' : 'show-pos');
+  }
+  if (tile && isNegative) {
+    tile.classList.remove('flash-hit');
+    void tile.offsetWidth;
+    tile.classList.add('flash-hit');
+    setTimeout(() => tile.classList.remove('flash-hit'), 900);
+  }
+}
+
+export function showPositiveReactionToast(title, reason = '') {
+  pushGameFeedItem({
+    badgeText: '✓ OK',
+    title,
+    reason,
+    variant: 'success',
+    durationMs: 2800,
+  });
+}
+
 export function showViolationToast(violation) {
   if (!violation) return;
-  const toast = document.getElementById('live-violation-toast');
-  if (toast) {
-    toast.innerHTML = `<span class="vt-icon">⚠️</span><span><strong>${violation.title}</strong> · -${violation.penaltyPoints || 10} pts</span>`;
-    toast.style.display = 'flex';
-    toast.classList.remove('show');
-    void toast.offsetWidth;
-    toast.classList.add('show');
-    if (violationToastTimer) clearTimeout(violationToastTimer);
-    violationToastTimer = setTimeout(() => {
-      toast.style.display = 'none';
-    }, 3400);
-  }
-  logRecentEvent('🚨', `${violation.title} (-${violation.penaltyPoints || 10} pts)`, 'High');
+  const pts = violation.penaltyPoints || 10;
+  const reason = violation.description || '';
+  pushGameFeedItem({
+    badgeText: `-${pts}`,
+    title: violation.title || 'Rule Violation',
+    reason,
+    variant: pts >= 20 ? 'penalty' : 'warning',
+    durationMs: 4200,
+  });
+  triggerScoreDeltaPop(`-${pts} pts`, true);
+  logRecentEvent('🚨', `${violation.title} (-${pts} pts)${reason ? ` · ${reason}` : ''}`, 'High');
 }
 
 export function updateCameraModeLabel(mode) {

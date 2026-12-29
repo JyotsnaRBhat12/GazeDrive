@@ -6115,3 +6115,290 @@ input:checked + .slider:before {
   flex-wrap: wrap;
   margin-top: 6px;
 }
+
+/* =========================================================================
+   GAME-STYLE SUBTLE SCORE DEDUCTION & REACTION FEED (ON-SCREEN AWARENESS)
+   ========================================================================= */
+.game-score-feed {
+  position: absolute;
+  top: 46px;
+  right: 12px;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  max-width: min(320px, 46vw);
+}
+
+.gsf-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: rgba(15, 19, 28, 0.82);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  color: #f8fafc;
+  animation: gsfSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.gsf-item.gsf-out {
+  opacity: 0;
+  transform: translateX(18px) scale(0.96);
+}
+
+.gsf-item.penalty {
+  border-left: 3px solid #ef4444;
+}
+
+.gsf-item.warning {
+  border-left: 3px solid #f59e0b;
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.gsf-item.success {
+  border-left: 3px solid #10b981;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.gsf-badge {
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  letter-spacing: 0.02em;
+}
+
+.gsf-item.penalty .gsf-badge {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.gsf-item.warning .gsf-badge {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.gsf-item.success .gsf-badge {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+
+.gsf-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.gsf-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #f9fafb;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gsf-reason {
+  font-size: 9.8px;
+  line-height: 1.25;
+  color: #cbd5e1;
+}
+
+@keyframes gsfSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(22px) translateY(-4px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) translateY(0) scale(1);
+  }
+}
+
+/* Floating score delta pop next to Score stat tile */
+.es-tile-score {
+  position: relative;
+  overflow: visible;
+}
+
+.score-delta-pop {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.score-delta-pop.show-neg {
+  color: #f87171;
+  animation: scoreDeltaFloat 1.5s ease-out forwards;
+}
+
+.score-delta-pop.show-pos {
+  color: #34d399;
+  animation: scoreDeltaFloat 1.5s ease-out forwards;
+}
+
+@keyframes scoreDeltaFloat {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.9);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(0) scale(1.08);
+  }
+  80% {
+    opacity: 0.9;
+    transform: translateY(-10px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-18px) scale(0.95);
+  }
+}
+
+.es-tile-score.flash-hit {
+  border-color: rgba(239, 68, 68, 0.7) !important;
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.25) inset;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+/* Subtle screen-edge danger vignette flash on collision */
+.road-view-stage.impact-flash::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 21;
+  box-shadow: inset 0 0 60px 14px rgba(239, 68, 68, 0.55);
+  animation: impactVignette 0.55s ease-out forwards;
+}
+
+@keyframes impactVignette {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* =========================================================================
+   LAYMAN-FRIENDLY DRIVING PILLARS & EYE TRACKING SCORECARD BREAKDOWN
+   ========================================================================= */
+.pillar-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.pillar-row {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 9px;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pillar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pillar-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f1f5f9;
+}
+
+.pillar-weight {
+  font-size: 10px;
+  font-weight: 600;
+  color: #94a3b8;
+  margin-left: 5px;
+}
+
+.pillar-score {
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.pillar-score.good { color: #2dd4bf; }
+.pillar-score.warn { color: #fbbf24; }
+.pillar-score.bad { color: #f87171; }
+
+.pillar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.pillar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+.pillar-fill.good { background: #14b8a6; }
+.pillar-fill.warn { background: #f59e0b; }
+.pillar-fill.bad { background: #ef4444; }
+
+.pillar-desc {
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.3;
+}
+
+.eye-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.eye-kpi {
+  background: rgba(20, 184, 166, 0.05);
+  border: 1px solid rgba(20, 184, 166, 0.18);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.eye-kpi-val {
+  font-size: 14px;
+  font-weight: 800;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+}
+
+.eye-kpi-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #5eead4;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.eye-kpi-hint {
+  font-size: 9.5px;
+  color: #94a3b8;
+}
