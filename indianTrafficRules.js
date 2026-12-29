@@ -719,9 +719,29 @@ class IndianTrafficRulesEngine {
       const j = Math.floor(Math.random() * (i + 1));
       [this.cards[i], this.cards[j]] = [this.cards[j], this.cards[i]];
     }
+    this.shuffleAllOptions();
     this.currentIndex = 0;
     this.isFlipped = false;
     return this.getCurrentCard();
+  }
+
+  /**
+   * Fisher-Yates shuffles answer options for every card while preserving exact correctIndex.
+   * Ensures answers are evenly distributed across A, B, C, and D (no first-option pattern!).
+   */
+  shuffleAllOptions() {
+    this.cards = this.cards.map((card) => {
+      const tagged = card.options.map((text, i) => ({ text, isRight: i === card.correctIndex }));
+      for (let i = tagged.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [tagged[i], tagged[j]] = [tagged[j], tagged[i]];
+      }
+      return {
+        ...card,
+        options: tagged.map((t) => t.text),
+        correctIndex: tagged.findIndex((t) => t.isRight),
+      };
+    });
   }
 
   submitAnswer(cardId, optionIndex) {
@@ -794,7 +814,7 @@ class IndianTrafficRulesEngine {
   }
 
   getItemizedReview() {
-    return FLASHCARDS_DATA.map((card, idx) => {
+    return this.cards.map((card, idx) => {
       const ans = this.userAnswers.get(card.id);
       return {
         index: idx + 1,
@@ -820,8 +840,11 @@ class IndianTrafficRulesEngine {
     this.currentIndex = 0;
     this.isFlipped = false;
     this.userAnswers.clear();
+    this.shuffleAllOptions();
   }
 }
 
 export const indianTrafficRules = new IndianTrafficRulesEngine();
+// Shuffle option order immediately on load so correct answers aren't predictable
+indianTrafficRules.shuffleAllOptions();
 

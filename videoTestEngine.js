@@ -182,30 +182,41 @@ let isTestEnabled = true;
 let activeChallenge = null; // { type, label, startTime, durationMs, source }
 let lastChallengeEndTime = 0;
 let triggeredTimedKeys = new Set();
-let activeClipId = 'bengaluru';
-let quizHistory = []; // { label, type, reactedInTime, reactionMs, quizCorrect, timestamp }
+let activeClipId = 'city_dashcam_long';
+let activeClipLabel = 'City Long';
+let quizHistory = []; // { label, clipLabel, type, reactedInTime, reactionMs, quizCorrect, explanation, timestamp }
 let activeQuizItem = null;
-let lastOutcome = null; // { reactedInTime, reactionMs, label, type }
+let lastOutcome = null; // { reactedInTime, reactionMs, label, type, clipLabel }
 
 let onPauseVideo = null;
 let onResumeVideo = null;
 let onScoreEvent = null;
 let onHazardMissedPenalty = null;
+let onAdvanceScenario = null;
 
 export function initVideoTestEngine(callbacks = {}) {
   onPauseVideo = callbacks.onPauseVideo || null;
   onResumeVideo = callbacks.onResumeVideo || null;
   onScoreEvent = callbacks.onScoreEvent || null;
   onHazardMissedPenalty = callbacks.onHazardMissedPenalty || null;
+  onAdvanceScenario = callbacks.onAdvanceScenario || null;
   bindQuizEvents();
 }
 
-export function setTestClip(clipId) {
+export function setTestClip(clipId, clipLabel = '') {
   activeClipId = clipId || 'custom';
+  activeClipLabel = clipLabel || activeClipId.replace(/_/g, ' ');
   activeChallenge = null;
   triggeredTimedKeys.clear();
   lastChallengeEndTime = performance.now() - 4000;
   hideReactionBanner();
+}
+
+export function resetVideoTestHistory() {
+  quizHistory = [];
+  triggeredTimedKeys.clear();
+  activeChallenge = null;
+  updateLicenseStatsBadge();
 }
 
 export function setLicenseTestEnabled(enabled) {
@@ -230,6 +241,10 @@ export function getVideoTestSummary() {
   const stopsOk = quizHistory.filter((q) => q.reactedInTime).length;
   const quizOk = quizHistory.filter((q) => q.quizCorrect).length;
   return { total, stopsOk, quizOk, history: [...quizHistory] };
+}
+
+export function triggerAutoAdvanceTest() {
+  if (onAdvanceScenario) onAdvanceScenario();
 }
 
 /**
@@ -331,6 +346,7 @@ function finishChallenge(reactedInTime, reactionMs) {
     reactionMs,
     label: ch.label.replace(/ —.*$/, ''),
     type: ch.type,
+    clipLabel: activeClipLabel,
   };
 
   // Pause the real dashcam video immediately & redirect to reasoning quiz
@@ -362,7 +378,16 @@ function openContextualQuiz(outcome) {
   const expText = document.getElementById('rq-explanation-text');
   const contBtn = document.getElementById('btn-rq-continue');
 
-  const displayOptions = isBraked ? q.options : MISSED_HAZARD_REASONS;
+  // Fisher-Yates shuffle options so the correct answer is NEVER stuck at Option A!
+  const rawOpts = isBraked ? q.options : MISSED_HAZARD_REASONS;
+  const taggedOpts = rawOpts.map((text, idx) => ({ text, isRight: isBraked && idx === q.correctIdx }));
+  for (let i = taggedOpts.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [taggedOpts[i], taggedOpts[j]] = [taggedOpts[j], taggedOpts[i]];
+  }
+  const displayOptions = taggedOpts.map((t) => t.text);
+  const shuffledCorrectIdx = isBraked ? taggedOpts.findIndex((t) => t.isRight) : -1;
+
   const displayQuestion = isBraked
     ? q.question
     : `There was a hazard here (${outcome.label}) and you did NOT brake. Why did you not notice this?`;
@@ -371,7 +396,7 @@ function openContextualQuiz(outcome) {
     ...q,
     isBraked,
     options: displayOptions,
-    correctIdx: isBraked ? q.correctIdx : -1, // Missed hazard logs reflection + always shows coaching explanation
+    correctIdx: shuffledCorrectIdx,
     answered: false,
     outcome,
   };
@@ -445,10 +470,12 @@ function handleQuizAnswer(selectedIdx) {
 
   quizHistory.push({
     label: activeQuizItem.outcome.label,
+    clipLabel: activeQuizItem.outcome.clipLabel || activeClipLabel,
     type: activeQuizItem.outcome.type,
     reactedInTime: activeQuizItem.outcome.reactedInTime,
     reactionMs: activeQuizItem.outcome.reactionMs,
     quizCorrect: isCorrect,
+    explanation: activeQuizItem.explanation || '',
     timestamp: Date.now(),
   });
 
@@ -469,7 +496,12 @@ function closeQuizAndResume() {
   if (modal) modal.classList.remove('active');
   activeQuizItem = null;
   lastChallengeEndTime = performance.now();
-  if (onResumeVideo) onResumeVideo();
+  // Automatically advance to the next scenario (Scenario 1 -> Scenario 2 -> ... -> Scorecard!)
+  if (onAdvanceScenario) {
+    onAdvanceScenario();
+  } else if (onResumeVideo) {
+    onResumeVideo();
+  }
 }
 
 function bindQuizEvents() {

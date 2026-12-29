@@ -78,6 +78,37 @@ const RELEVANT_CLASSES = new Set([
   'traffic light', 'stop sign', 'dog', 'cow',
 ]);
 
+let transitionTimer = null;
+
+/**
+ * Displays a clean spoiler-free "SCENARIO X OF N" card directly over the video box.
+ */
+export function showScenarioIntro(scenarioNum, totalScenarios, onDone = null) {
+  const el = document.getElementById('scenario-intro-overlay');
+  const titleEl = document.getElementById('sio-title');
+  const subEl = document.getElementById('sio-sub');
+  if (!el) {
+    if (onDone) onDone();
+    return;
+  }
+  if (transitionTimer) clearTimeout(transitionTimer);
+  if (titleEl) titleEl.textContent = `Scenario ${scenarioNum} of ${totalScenarios}`;
+  if (subEl) subEl.textContent = 'Observe the road ahead and respond naturally. Hold [W / ↑] to drive.';
+  el.style.display = 'flex';
+  el.classList.remove('show');
+  void el.offsetWidth;
+  el.classList.add('show');
+
+  transitionTimer = setTimeout(() => {
+    el.style.display = 'none';
+    if (onDone) onDone();
+  }, 2000);
+}
+
+export function getTotalBuiltinClips() {
+  return BUILTIN_DASHCAM_CLIPS.length;
+}
+
 export function initDashcamVideo(callbacks = {}) {
   onModeChange = callbacks.onModeChange || null;
   onDetectionsUpdate = callbacks.onDetectionsUpdate || null;
@@ -116,6 +147,19 @@ export function initDashcamVideo(callbacks = {}) {
     },
     onScoreEvent: callbacks.onQuizScoreEvent || null,
     onHazardMissedPenalty: callbacks.onHazardMissedPenalty || null,
+    onAdvanceScenario: () => {
+      if (activeMode !== 'VIDEO') return;
+      const nextIdx = activeClipIdx + 1;
+      const total = BUILTIN_DASHCAM_CLIPS.length;
+      if (nextIdx >= total) {
+        // All scenarios completed -> open official Eligibility Scorecard!
+        if (callbacks.onAllScenariosCompleted) callbacks.onAllScenariosCompleted();
+        return;
+      }
+      if (callbacks.onBeforeNextScenario) callbacks.onBeforeNextScenario();
+      loadBuiltinClip(nextIdx);
+      showScenarioIntro(nextIdx + 1, total);
+    },
   });
 
   // Start in Interactive 3D Sim (real .glb vehicles + full steering/turning control)
@@ -157,15 +201,12 @@ export function loadBuiltinClip(index = 0) {
   videoEl.onplaying = () => { isVideoBuffering = false; };
   videoEl.load();
 
-  // Update active clip buttons & counter badge
-  document.querySelectorAll('.dc-clip-btn').forEach((btn) => {
-    btn.classList.toggle('active', Number(btn.getAttribute('data-clip-idx')) === activeClipIdx);
-  });
+  // Update neutral scenario counter (NO spoiler clip names exposed!)
   const counterEl = document.getElementById('dc-clip-counter');
-  if (counterEl) counterEl.textContent = `${activeClipIdx + 1}/${BUILTIN_DASHCAM_CLIPS.length}`;
+  if (counterEl) counterEl.textContent = `Scenario ${activeClipIdx + 1} of ${BUILTIN_DASHCAM_CLIPS.length}`;
 
-  setTestClip(clip.id);
-  setRoadMode('VIDEO', clip.label);
+  setTestClip(clip.id, clip.label);
+  setRoadMode('VIDEO', `Scenario ${activeClipIdx + 1}`);
 }
 
 export function nextBuiltinClip() {
@@ -215,7 +256,7 @@ export function loadVideoFile(file) {
   videoEl.play().catch((err) => console.warn('[DashcamVideo] Play blocked:', err));
 
   document.querySelectorAll('.dc-clip-btn').forEach((btn) => btn.classList.remove('active'));
-  setTestClip('custom');
+  setTestClip('custom', file.name.replace(/\.[^.]+$/, ''));
   setRoadMode('VIDEO', file.name);
   ensureCocoLoaded();
 }

@@ -37,11 +37,15 @@ import {
   resetVideoDrivingState,
   getCarsPassedCount,
   resetCarsPassedCount,
+  showScenarioIntro,
+  getTotalBuiltinClips,
 } from './dashcamVideo.js';
 import {
   setLicenseTestEnabled,
   isLicenseTestEnabled,
   triggerChallenge,
+  getVideoTestSummary,
+  resetVideoTestHistory,
 } from './videoTestEngine.js';
 import {
   initCarlaClient,
@@ -74,7 +78,7 @@ let lastKnownDistanceM = 0;
 let lastKnownScore = 76;
 let recentEventsLog = [];
 let detectedHazardsCache = [];
-let activeScorecardTab = 'THEORY';
+let activeScorecardTab = 'FINAL';
 
 /**
  * Initializes the GazeDrive AI UI layout matching the reference image.
@@ -83,8 +87,45 @@ export function init() {
   const body = document.body;
 
   body.innerHTML = `
-    <!-- PURE FULL-SCREEN LANDING PAGE (Only this is visible on entry!) -->
-    <div id="landing-page" class="landing-page">
+    <!-- 1. OPENING COVER / HERO WELCOME PAGE (Only this is visible on entry) -->
+    <div id="cover-page" class="cover-page">
+      <div class="cover-bg-grid" aria-hidden="true"></div>
+      <div class="cover-shell">
+        <header class="cover-topbar">
+          <div class="cover-brand">
+            <div class="welcome-mark">
+              <svg viewBox="0 0 32 32" width="22" height="22">
+                <ellipse cx="16" cy="16" rx="13" ry="8.5" fill="none" stroke="#14b8a6" stroke-width="2.2"/>
+                <circle cx="16" cy="16" r="4.5" fill="#14b8a6"/>
+                <circle cx="16" cy="16" r="2" fill="#090b0f"/>
+              </svg>
+            </div>
+            <span class="cover-brand-name">GazeDrive AI</span>
+          </div>
+          <span class="cover-standard-tag">IRC:67 · MVA 2019 · Left-Hand Traffic</span>
+        </header>
+
+        <main class="cover-hero">
+          <div class="cover-kicker">
+            <span class="cover-kicker-dot"></span>
+            Automated Driving License Assessment
+          </div>
+          <h1 class="cover-headline">Prove your readiness<br />for the road.</h1>
+          <p class="cover-desc">
+            A calm, focused licensing exam combining front-dashcam hazard perception,
+            live iris gaze tracking, and RTO-standard traffic rules evaluation.
+          </p>
+
+          <div class="cover-cta-row">
+            <button id="btn-cover-start" class="cover-start-btn" type="button">Get Started →</button>
+            <span class="cover-meta-hint">Approx. 6–8 min · Webcam recommended</span>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <!-- 2. INSTRUCTIONS & KEYBOARD SHORTCUTS PAGE -->
+    <div id="landing-page" class="landing-page" style="display: none;">
       <div class="landing-container">
         <div class="landing-brand">
           <div class="welcome-mark">
@@ -133,7 +174,10 @@ export function init() {
         </div>
 
         <div class="landing-actions">
-          <span class="landing-badge">Left-Hand Traffic · IRC:67 / MVA 2019</span>
+          <div class="landing-actions-left">
+            <button id="btn-landing-back" class="landing-back-btn" type="button">← Back</button>
+            <span class="landing-badge">Left-Hand Traffic · IRC:67 / MVA 2019</span>
+          </div>
           <button id="btn-landing-proceed" class="landing-proceed-btn">Yes, I understand and proceed →</button>
         </div>
       </div>
@@ -277,10 +321,18 @@ export function init() {
             <button class="nav-btn" data-tab="road"><span class="nav-glyph">◦</span> Road Feed</button>
             <button class="nav-btn" data-tab="hazards"><span class="nav-glyph">◦</span> Hazard Log</button>
             <button class="nav-btn" data-tab="mamba"><span class="nav-glyph">◦</span> Vision Mamba</button>
-            <button class="nav-btn" data-tab="analytics"><span class="nav-glyph">◦</span> Scorecard</button>
             <button class="nav-btn" data-tab="guide"><span class="nav-glyph">◦</span> User Manual</button>
             <button class="nav-btn" data-tab="settings"><span class="nav-glyph">◦</span> Settings</button>
           </nav>
+
+          <div class="nav-scorecard-divider"></div>
+          <button class="nav-scorecard-cta" data-tab="analytics" id="nav-scorecard-cta" title="View Final License Scorecard &amp; Eligibility">
+            <div class="nsc-top">
+              <span class="nsc-label">Final Scorecard</span>
+              <span id="nav-scorecard-badge" class="nsc-badge locked">Locked</span>
+            </div>
+            <span class="nsc-sub">Eligibility &amp; full report</span>
+          </button>
 
           <div class="left-status-footer">
             <div class="status-indicator-row">
@@ -400,6 +452,15 @@ export function init() {
                 </div>
               </div>
 
+              <!-- Spoiler-Free Scenario Transition Card ("Scenario 2 of 8") -->
+              <div id="scenario-intro-overlay" class="scenario-intro-overlay" style="display: none;">
+                <div class="sio-card">
+                  <div class="sio-kicker">DRIVING ASSESSMENT</div>
+                  <div id="sio-title" class="sio-title">Scenario 1 of 8</div>
+                  <div id="sio-sub" class="sio-sub">Observe the road ahead and respond naturally. Hold [W / ↑] to drive.</div>
+                </div>
+              </div>
+
               <!-- Real Dashcam Video Reaction Window Banner (observation only, no answer hint) -->
               <div id="video-reaction-banner" class="video-reaction-banner" style="display: none;">
                 <div class="vr-banner-top">
@@ -409,27 +470,15 @@ export function init() {
                 <div class="vr-banner-track"><div id="vr-banner-bar" class="vr-banner-bar"></div></div>
               </div>
 
-              <!-- Real Dashcam Video Transport Bar (shown only in Real Video mode) -->
+              <!-- Clean Spoiler-Free Exam Bar (NO hazard/clip names shown!) -->
               <div id="dashcam-video-controls" class="dashcam-video-controls dashcam-playlist-bar" style="display: none;">
-                <button id="btn-vid-prev" class="dc-ctrl-btn" title="Previous real dashcam video">◀</button>
-                <button id="btn-vid-playpause" class="dc-ctrl-btn">⏸</button>
-                <button id="btn-vid-next" class="dc-ctrl-btn" title="Next real dashcam video">▶</button>
-                <span id="dc-clip-counter" class="dc-clip-counter">1/8</span>
-                <div class="dc-clip-strip">
-                  <button class="dc-clip-btn active" data-clip-idx="0">City Long</button>
-                  <button class="dc-clip-btn" data-clip-idx="1">Highway 50s</button>
-                  <button class="dc-clip-btn" data-clip-idx="2">Mountain 48s</button>
-                  <button class="dc-clip-btn" data-clip-idx="3">City Hwy</button>
-                  <button class="dc-clip-btn" data-clip-idx="4">Junction</button>
-                  <button class="dc-clip-btn" data-clip-idx="5">Shaded</button>
-                  <button class="dc-clip-btn" data-clip-idx="6">Potholes</button>
-                  <button class="dc-clip-btn" data-clip-idx="7">Lights</button>
-                </div>
-                <span id="dashcam-file-name" class="dc-file-name" style="display:none;">City Long</span>
+                <span id="dc-clip-counter" class="dc-clip-counter">Scenario 1 of 8</span>
+                <button id="btn-vid-playpause" class="dc-ctrl-btn" title="Pause / Resume">⏸</button>
+                <span id="dashcam-file-name" class="dc-file-name" style="display:none;">Scenario 1</span>
                 <button id="btn-vid-test-toggle" class="dc-ctrl-btn dc-test-active" title="Toggle auto stop-and-quiz license test">Test ON</button>
-                <button id="btn-vid-trigger-quiz" class="dc-ctrl-btn" title="Trigger a crossing stop-and-quiz check now">Quiz</button>
+                <button id="btn-vid-trigger-quiz" class="dc-ctrl-btn" title="Trigger scenario check">Check</button>
                 <span id="dc-test-stats" class="dc-test-stats">Test 0/0</span>
-                <button id="btn-vid-change" class="dc-ctrl-btn" title="Upload your own Indian road .mp4 / .webm clip">Upload</button>
+                <button id="btn-vid-change" class="dc-ctrl-btn" title="Upload custom dashcam clip">Upload</button>
               </div>
 
               <!-- Live AI Hazard Detection Overlay Canvas (MediaPipe / COCO-SSD / ADAS) -->
@@ -974,6 +1023,22 @@ export function init() {
         </div>
       </div>
 
+      <!-- ATTEND TEST FIRST PROMPT MODAL -->
+      <div id="attend-test-first-modal" class="gazedrive-modal-backdrop">
+        <div class="atf-card">
+          <div class="atf-kicker">SCORECARD LOCKED</div>
+          <h3 class="atf-title">Attend the Test First</h3>
+          <p class="atf-desc">
+            You haven't attempted any driving scenarios or Traffic Rules Viva questions yet. Complete at least one hazard check or Viva question to unlock your Final License Scorecard.
+          </p>
+          <div class="atf-actions">
+            <button id="btn-atf-close" class="fc-btn">Close</button>
+            <button id="btn-atf-viva" class="fc-btn">Open Traffic Rules Viva</button>
+            <button id="btn-atf-drive" class="action-btn-teal">Continue Driving Test →</button>
+          </div>
+        </div>
+      </div>
+
       <!-- CONTEXTUAL DRIVING LICENSE REACTION QUIZ MODAL -->
       <div id="reaction-quiz-modal" class="gazedrive-modal-backdrop">
         <div class="rq-modal-card">
@@ -1056,11 +1121,15 @@ export function init() {
             <button id="btn-modal-close-test-x" class="debug-close-btn" style="font-size: 16px;">✕</button>
           </div>
 
-          <!-- SCORECARD TABS: Viva vs Practical -->
+          <!-- SCORECARD TABS: Unified Final Scorecard (Default) + Individual Filters -->
           <div class="scorecard-tabs-bar">
-            <button id="tab-scorecard-theory" class="sc-tab-btn active">📋 Traffic Rules Viva (Questions & Marks)</button>
-            <button id="tab-scorecard-practical" class="sc-tab-btn">🚗 3D Driving Skill & Reaction</button>
+            <button id="tab-scorecard-final" class="sc-tab-btn active">Final License Scorecard</button>
+            <button id="tab-scorecard-practical" class="sc-tab-btn">Driving &amp; Hazards</button>
+            <button id="tab-scorecard-theory" class="sc-tab-btn">Traffic Rules Quiz</button>
           </div>
+
+          <!-- COMBINED LICENSE ELIGIBILITY DECISION BANNER (Visible on BOTH tabs!) -->
+          <div id="license-eligibility-banner" class="elig-banner pending"></div>
 
           <div class="scorecard-summary-row">
             <div id="scorecard-circle" class="score-big-circle">
@@ -1452,6 +1521,20 @@ export function init() {
         });
       }
     },
+    onBeforeNextScenario: () => {
+      // Reset car cleanly to 0 km/h manual control before each new scenario starts
+      car.setCruiseSpeedKmh(null);
+      car.setSpeedKmh(0);
+    },
+    onAllScenariosCompleted: () => {
+      car.setCruiseSpeedKmh(null);
+      car.setSpeedKmh(0);
+      activeScorecardTab = 'FINAL';
+      renderDrivingTestScorecard();
+      const m = document.getElementById('driving-test-modal');
+      if (m) m.classList.add('active');
+      logRecentEvent('·', 'All scenarios completed — Final License Scorecard ready', 'Info');
+    },
   });
 
   // Start stopped in Interactive 3D Sim so user has 100% manual control from frame 1 (W/A/S/D or click Auto)
@@ -1477,14 +1560,25 @@ function bindEvents() {
     eyesMount.appendChild(cabinStage);
   }
 
-  // Landing Page -> Test Page transition
+  // Cover Page -> Instructions Page -> Test Page transition
+  const coverEl = document.getElementById('cover-page');
   const landingEl = document.getElementById('landing-page');
   const appEl = document.getElementById('gazedrive-app');
+  const btnCoverStart = document.getElementById('btn-cover-start');
+  const btnLandingBack = document.getElementById('btn-landing-back');
   const btnProceed = document.getElementById('btn-landing-proceed');
+  const showCover = () => {
+    if (coverEl) coverEl.style.display = 'flex';
+    if (landingEl) landingEl.style.display = 'none';
+    if (appEl) appEl.style.display = 'none';
+  };
   const showLanding = () => {
+    if (coverEl) coverEl.style.display = 'none';
     if (landingEl) landingEl.style.display = 'flex';
     if (appEl) appEl.style.display = 'none';
   };
+  if (btnCoverStart) btnCoverStart.addEventListener('click', showLanding);
+  if (btnLandingBack) btnLandingBack.addEventListener('click', showCover);
   // Inline 9-Point Calibration directly inside the exact Road Video box
   const inlineCalibOverlay = document.getElementById('inline-calib-overlay');
   const inlineCalibStage = document.getElementById('inline-calib-stage');
@@ -1535,6 +1629,8 @@ function bindEvents() {
       const lbl = document.getElementById('lbl-calibration-status');
       if (lbl) lbl.textContent = `Calib (${st.rmsErrorPx}px)`;
     }
+    // Introduce Scenario 1 cleanly without spoiling the hazard type
+    showScenarioIntro(1, getTotalBuiltinClips());
   };
 
   const captureInlineCalibSample = () => {
@@ -1561,6 +1657,7 @@ function bindEvents() {
   }, true);
 
   const enterTestPage = () => {
+    if (coverEl) coverEl.style.display = 'none';
     if (landingEl) landingEl.style.display = 'none';
     if (appEl) appEl.style.display = 'flex';
     testStartTime = performance.now();
@@ -1679,7 +1776,7 @@ function bindEvents() {
         return;
       }
       if (tab === 'analytics') {
-        activeScorecardTab = 'PRACTICAL';
+        activeScorecardTab = 'FINAL';
         openModal();
         return;
       }
@@ -1958,16 +2055,60 @@ function bindEvents() {
   const btnCloseModal = document.getElementById('btn-modal-close-test');
   const btnCloseModalX = document.getElementById('btn-modal-close-test-x');
   const btnResetModal = document.getElementById('btn-modal-reset-test');
+  const tabScorecardFinal = document.getElementById('tab-scorecard-final');
   const tabScorecardTheory = document.getElementById('tab-scorecard-theory');
   const tabScorecardPractical = document.getElementById('tab-scorecard-practical');
 
   const openModal = () => {
+    // Check if candidate has actually attempted at least 1 driving scenario OR 1 Viva question
+    const hasDrive = (getVideoTestSummary().history || []).length > 0 || (ruleEngine.getViolations ? ruleEngine.getViolations().length > 0 : false);
+    const hasViva = indianTrafficRules.getScoreSummary().answered > 0;
+    if (!hasDrive && !hasViva) {
+      const atf = document.getElementById('attend-test-first-modal');
+      if (atf) atf.classList.add('active');
+      return;
+    }
     renderDrivingTestScorecard();
     if (testModal) testModal.classList.add('active');
   };
   const closeModal = () => {
     if (testModal) testModal.classList.remove('active');
   };
+
+  // Wire Attend Test First modal buttons
+  const atfModal = document.getElementById('attend-test-first-modal');
+  const closeAtf = () => { if (atfModal) atfModal.classList.remove('active'); };
+  const btnAtfClose = document.getElementById('btn-atf-close');
+  const btnAtfDrive = document.getElementById('btn-atf-drive');
+  const btnAtfViva = document.getElementById('btn-atf-viva');
+  if (btnAtfClose) btnAtfClose.addEventListener('click', closeAtf);
+  if (btnAtfDrive) btnAtfDrive.addEventListener('click', closeAtf);
+  if (btnAtfViva) {
+    btnAtfViva.addEventListener('click', () => {
+      closeAtf();
+      const vm = document.getElementById('gemini-viva-modal');
+      if (vm) vm.classList.add('active');
+    });
+  }
+  if (atfModal) {
+    atfModal.addEventListener('click', (e) => { if (e.target === atfModal) closeAtf(); });
+  }
+
+  // Wire distinct Final Scorecard CTA button in left sidebar
+  const navScorecardCta = document.getElementById('nav-scorecard-cta');
+  if (navScorecardCta) {
+    navScorecardCta.addEventListener('click', () => {
+      activeScorecardTab = 'FINAL';
+      openModal();
+    });
+  }
+
+  if (tabScorecardFinal) {
+    tabScorecardFinal.addEventListener('click', () => {
+      activeScorecardTab = 'FINAL';
+      renderDrivingTestScorecard();
+    });
+  }
 
   if (tabScorecardTheory) {
     tabScorecardTheory.addEventListener('click', () => {
@@ -1992,7 +2133,7 @@ function bindEvents() {
 
   if (btnEndTest) {
     btnEndTest.addEventListener('click', () => {
-      activeScorecardTab = 'PRACTICAL';
+      activeScorecardTab = 'FINAL';
       openModal();
     });
   }
@@ -2008,6 +2149,18 @@ function bindEvents() {
         renderDrivingTestScorecard();
         closeModal();
         openViva();
+      } else if (activeScorecardTab === 'FINAL') {
+        indianTrafficRules.reset();
+        renderFlashcardUI();
+        car.reset();
+        ruleEngine.reset();
+        scenarioEngine.resetTrial();
+        handleReset();
+        loadBuiltinClip(0);
+        car.setCruiseSpeedKmh(null);
+        car.setSpeedKmh(0);
+        renderDrivingTestScorecard();
+        closeModal();
       } else {
         car.reset();
         ruleEngine.reset();
@@ -2186,9 +2339,28 @@ function bindEvents() {
       fcScoreMini.textContent = `Score: ${summary.correct} / ${summary.answered} (${summary.scorePct}%)`;
     }
 
-    // 2. Title & Question
-    if (fcCardTitle) fcCardTitle.textContent = card.title;
-    if (fcCardQuestion) fcCardQuestion.textContent = card.question;
+    // 5. Check answered state or flipped state BEFORE rendering title (never spoil sign name!)
+    const answerRecord = indianTrafficRules.getAnswer(card.id);
+    const isAnswered = answerRecord !== null;
+    const isFlipped = indianTrafficRules.isFlipped;
+
+    // 2. Title & Question — hide sign/rule name until answered or flipped (true RTO Learner's Test!)
+    if (fcCardTitle) {
+      if (isAnswered || isFlipped) {
+        fcCardTitle.textContent = card.title;
+      } else {
+        fcCardTitle.textContent = card.signSvg
+          ? 'Identify This Traffic Sign'
+          : 'Traffic Rule Question';
+      }
+    }
+    if (fcCardQuestion) {
+      if (!isAnswered && !isFlipped && card.signSvg) {
+        fcCardQuestion.textContent = 'Look carefully at the road sign shown. What does this sign mean and what is the required driver action?';
+      } else {
+        fcCardQuestion.textContent = card.question;
+      }
+    }
 
     // 3. Visual Traffic Sign Display
     if (fcSignContainer) {
@@ -2197,18 +2369,13 @@ function bindEvents() {
         fcSignContainer.innerHTML = card.signSvg;
       } else {
         fcSignContainer.style.display = 'flex';
-        fcSignContainer.innerHTML = `<span style="font-size: 54px;">🚗</span>`;
+        fcSignContainer.innerHTML = `<span style="font-size: 13px; color:#9ca3af; font-weight:600; text-transform:uppercase; letter-spacing:0.06em;">Rule</span>`;
       }
     }
 
     // 4. Citation & Explanation
     if (fcRuleCitation) fcRuleCitation.textContent = card.ruleCitation || 'Indian Motor Vehicles Act';
     if (fcExplanationText) fcExplanationText.textContent = card.explanation;
-
-    // 5. Check answered state or flipped state
-    const answerRecord = indianTrafficRules.getAnswer(card.id);
-    const isAnswered = answerRecord !== null;
-    const isFlipped = indianTrafficRules.isFlipped;
 
     if (fcRevealedPanel) {
       fcRevealedPanel.style.display = (isAnswered || isFlipped) ? 'flex' : 'none';
@@ -2626,6 +2793,26 @@ export function update(data) {
   }
   if (stHits && ruleEngine.getViolationCount) stHits.textContent = ruleEngine.getViolationCount();
   if (stScore && ruleEngine.calculateDriverScore) stScore.textContent = ruleEngine.calculateDriverScore();
+
+  // Keep left-sidebar Final Scorecard status badge live (Locked -> Ready / Score)
+  const nscBadge = document.getElementById('nav-scorecard-badge');
+  if (nscBadge) {
+    const driveN = (getVideoTestSummary().history || []).length;
+    const vivaN = indianTrafficRules.getScoreSummary().answered;
+    if (driveN === 0 && vivaN === 0) {
+      nscBadge.textContent = 'Locked';
+      nscBadge.className = 'nsc-badge locked';
+    } else if (driveN >= 1 && vivaN >= 5) {
+      const sc = ruleEngine.calculateDriverScore ? ruleEngine.calculateDriverScore() : 100;
+      const vPct = indianTrafficRules.getScoreSummary().scorePct;
+      const tot = Math.round(sc * 0.7 + vPct * 0.3);
+      nscBadge.textContent = `${tot}/100`;
+      nscBadge.className = `nsc-badge ${tot >= 75 ? 'ready' : 'fail'}`;
+    } else {
+      nscBadge.textContent = 'View';
+      nscBadge.className = 'nsc-badge ready';
+    }
+  }
   if (stTime) {
     const elSec = Math.max(0, Math.floor((performance.now() - testStartTime - totalPausedDurationMs) / 1000));
     stTime.textContent = `${String(Math.floor(elSec / 60)).padStart(2, '0')}:${String(elSec % 60).padStart(2, '0')}`;
@@ -2919,17 +3106,12 @@ function logRecentEvent(icon, desc, priority = 'Info') {
  * Supports RTO Theory Exam (Questions & Marks) and 3D Driving Skill & Reaction.
  */
 export function renderDrivingTestScorecard() {
+  const tabFinalBtn = document.getElementById('tab-scorecard-final');
   const tabTheoryBtn = document.getElementById('tab-scorecard-theory');
   const tabPracticalBtn = document.getElementById('tab-scorecard-practical');
-  if (tabTheoryBtn && tabPracticalBtn) {
-    if (activeScorecardTab === 'THEORY') {
-      tabTheoryBtn.classList.add('active');
-      tabPracticalBtn.classList.remove('active');
-    } else {
-      tabPracticalBtn.classList.add('active');
-      tabTheoryBtn.classList.remove('active');
-    }
-  }
+  if (tabFinalBtn) tabFinalBtn.classList.toggle('active', activeScorecardTab === 'FINAL');
+  if (tabTheoryBtn) tabTheoryBtn.classList.toggle('active', activeScorecardTab === 'THEORY');
+  if (tabPracticalBtn) tabPracticalBtn.classList.toggle('active', activeScorecardTab === 'PRACTICAL');
 
   const titleEl = document.getElementById('scorecard-title');
   const subtitleEl = document.getElementById('scorecard-subtitle');
@@ -2943,6 +3125,189 @@ export function renderDrivingTestScorecard() {
   const checklistEl = document.getElementById('modal-test-checklist');
   const btnReset = document.getElementById('btn-modal-reset-test');
   const btnVivaAction = document.getElementById('btn-scorecard-take-viva');
+  const eligBanner = document.getElementById('license-eligibility-banner');
+
+  // =========================================================================
+  // COMBINED LICENSE ELIGIBILITY ENGINE (Standard RTO / DVSA Benchmarks)
+  // Practical Driving & Hazards: 70% weight · Pass >= 75/100 & <= 1 missed hazard
+  // Traffic Rules Viva:          30% weight · Pass >= 75% (min 5 questions)
+  // Overall Final Score:         >= 75/100 required to be ELIGIBLE
+  // =========================================================================
+  const vivaSummary = indianTrafficRules.getScoreSummary();
+  const driveSummary = getVideoTestSummary();
+  const driveHistory = driveSummary.history || [];
+  const driveScore = ruleEngine.calculateDriverScore ? ruleEngine.calculateDriverScore() : 100;
+  const driveMissed = driveHistory.filter((h) => !h.reactedInTime).length;
+  const driveViolations = (ruleEngine.getViolations ? ruleEngine.getViolations() : []).filter(
+    (v) => v.type !== 'HAZARD_MISSED' && v.type !== 'WRONG_REASONING'
+  );
+
+  const hasDriveData = driveHistory.length > 0 || driveViolations.length > 0;
+  const hasMinViva = vivaSummary.answered >= 5;
+  const vivaPct = vivaSummary.answered > 0 ? vivaSummary.scorePct : 0;
+
+  const combinedScore = Math.round((driveScore * 0.70 + vivaPct * 0.30) * 10) / 10;
+  const drivePass = hasDriveData && driveScore >= 75 && driveMissed <= 1;
+  const vivaPass = hasMinViva && vivaPct >= 75;
+  const allComplete = hasDriveData && hasMinViva;
+  const isLicenseEligible = allComplete && drivePass && vivaPass && combinedScore >= 75;
+
+  if (eligBanner) {
+    let statusCls = 'pending';
+    let headline = 'ELIGIBILITY PENDING';
+    let reason = '';
+
+    if (!allComplete) {
+      const missing = [];
+      if (!hasDriveData) missing.push('face at least 1 road hazard');
+      if (!hasMinViva) missing.push(`answer ${Math.max(1, 5 - vivaSummary.answered)} more Viva question${5 - vivaSummary.answered === 1 ? '' : 's'} (min 5)`);
+      reason = `To decide license eligibility, please ${missing.join(' and ')}.`;
+    } else if (isLicenseEligible) {
+      statusCls = 'eligible';
+      headline = 'ELIGIBLE FOR DRIVING LICENSE';
+      reason = `Passed both practical hazards (${driveScore}/100) and rules viva (${vivaPct}%) with a final weighted score of ${combinedScore}/100 (pass mark: 75).`;
+    } else {
+      statusCls = 'not-eligible';
+      headline = 'NOT ELIGIBLE · RETEST REQUIRED';
+      const fails = [];
+      if (driveScore < 75) fails.push(`driving score ${driveScore}/100 (needs ≥ 75)`);
+      if (driveMissed > 1) fails.push(`${driveMissed} missed hazards (max 1 allowed)`);
+      if (vivaPct < 75) fails.push(`viva score ${vivaPct}% (needs ≥ 75%)`);
+      if (combinedScore < 75 && fails.length === 0) fails.push(`combined score ${combinedScore}/100 (needs ≥ 75)`);
+      reason = `Did not meet standard threshold: ${fails.join(', ')}.`;
+    }
+
+    eligBanner.className = `elig-banner ${statusCls}`;
+    eligBanner.innerHTML = `
+      <div class="elig-top">
+        <div>
+          <span class="elig-kicker">LICENSE ELIGIBILITY DECISION · RTO BENCHMARK (≥ 75%)</span>
+          <div class="elig-headline">${headline}</div>
+        </div>
+        <div class="elig-final-box">
+          <span class="elig-final-num">${allComplete ? combinedScore : '—'}</span>
+          <span class="elig-final-sub">${allComplete ? 'FINAL / 100' : 'INCOMPLETE'}</span>
+        </div>
+      </div>
+      <div class="elig-breakdown">
+        <div class="elig-part ${hasDriveData ? (drivePass ? 'ok' : 'fail') : ''}">
+          <span class="ep-lbl">Driving &amp; Hazards (70%)</span>
+          <span class="ep-val">${hasDriveData ? `${driveScore}/100` : 'Pending'}</span>
+          <span class="ep-rule">${driveMissed > 1 ? `${driveMissed} missed (max 1)` : 'Pass ≥ 75'}</span>
+        </div>
+        <div class="elig-part ${hasMinViva ? (vivaPass ? 'ok' : 'fail') : ''}">
+          <span class="ep-lbl">Traffic Rules Viva (30%)</span>
+          <span class="ep-val">${vivaSummary.answered > 0 ? `${vivaPct}% (${vivaSummary.answered}/5+ Qs)` : 'Pending'}</span>
+          <span class="ep-rule">Pass ≥ 75%</span>
+        </div>
+        <div class="elig-part ${allComplete ? (combinedScore >= 75 ? 'ok' : 'fail') : ''}">
+          <span class="ep-lbl">Weighted Total</span>
+          <span class="ep-val">${allComplete ? `${combinedScore}/100` : '—'}</span>
+          <span class="ep-rule">Pass ≥ 75</span>
+        </div>
+      </div>
+      <div class="elig-reason">${reason}</div>
+    `;
+  }
+
+  // =========================================================================
+  // TAB 0 (DEFAULT): UNIFIED FINAL LICENSE SCORECARD (BOTH TESTS COMBINED!)
+  // =========================================================================
+  const summaryRowEl = document.querySelector('.scorecard-summary-row');
+  if (activeScorecardTab === 'FINAL') {
+    if (summaryRowEl) summaryRowEl.style.display = 'none';
+    if (titleEl) titleEl.textContent = 'FINAL DRIVING LICENSE SCORECARD';
+    if (subtitleEl) subtitleEl.textContent = 'Combined result from Driving & Hazards Test (70%) + Traffic Rules Viva (30%)';
+    if (checklistTitleEl) checklistTitleEl.textContent = 'COMPLETE ASSESSMENT SUMMARY:';
+
+    const reactionTimes = driveHistory.filter((h) => h.reactedInTime && h.reactionMs).map((h) => h.reactionMs);
+    const avgReactSec = reactionTimes.length > 0
+      ? (reactionTimes.reduce((a, b) => a + b, 0) / reactionTimes.length / 1000).toFixed(2)
+      : null;
+    const driveHandled = driveHistory.filter((h) => h.reactedInTime).length;
+
+    const CAT_NAMES = {
+      TRAFFIC_LIGHT: 'Traffic Signals',
+      PEDESTRIAN: 'Pedestrian Crossings',
+      POTHOLE: 'Potholes & Rough Roads',
+      SIGN_ZONE: 'Sharp Turns & Caution Zones',
+      STOP_SIGN: 'Road Signs & Stops',
+      TWO_WHEELER: 'Cyclists & Two-Wheelers',
+      VEHICLE: 'Nearby Traffic & Merging',
+    };
+
+    const driveItemsHtml = driveHistory.length > 0
+      ? driveHistory.map((item, idx) => {
+          const roadName = item.clipLabel || 'Road Drive';
+          const act = item.reactedInTime
+            ? `Braked in ${(item.reactionMs / 1000).toFixed(2)}s · ${item.quizCorrect ? 'Correct reason' : 'Wrong reason (-5 pts)'}`
+            : 'Did not brake (-15 pts)';
+          const cls = !item.reactedInTime ? 'bad' : (item.quizCorrect ? 'good' : 'warn');
+          const pill = !item.reactedInTime ? 'MISSED' : (item.quizCorrect ? 'SAFE' : 'REVIEW');
+          return `
+            <div class="rpt-item-row">
+              <div class="rpt-item-left">
+                <div class="rpt-item-title">${idx + 1}. ${CAT_NAMES[item.type] || item.label} <span class="rpt-road-tag">${roadName}</span></div>
+                <div class="rpt-item-sub">${item.label} · ${act}</div>
+              </div>
+              <span class="rpt-pill ${cls}">${pill}</span>
+            </div>`;
+        }).join('')
+      : `<div class="rpt-empty"><div class="rpt-empty-title">No road scenarios completed yet</div><p>Drive through hazards in the road video to record your practical score.</p></div>`;
+
+    const vivaItems = indianTrafficRules.getItemizedReview().filter((i) => i.isAnswered);
+    const vivaItemsHtml = vivaItems.length > 0
+      ? vivaItems.map((it) => `
+          <div class="rpt-item-row">
+            <div class="rpt-item-left">
+              <div class="rpt-item-title">Q${it.index}. ${it.title}</div>
+              <div class="rpt-item-sub">${it.isCorrect ? `Answered correctly: ${it.candidateAnswerText}` : `Your answer: ${it.candidateAnswerText} · Correct: ${it.correctAnswerText}`}</div>
+            </div>
+            <span class="rpt-pill ${it.isCorrect ? 'good' : 'bad'}">${it.isCorrect ? '+1' : '0'}</span>
+          </div>`).join('')
+      : `<div class="rpt-empty"><div class="rpt-empty-title">Traffic Rules Viva not completed yet</div><p>Answer at least 5 questions to unlock your final license eligibility decision.</p></div>`;
+
+    if (checklistEl) {
+      checklistEl.innerHTML = `
+        <div class="final-two-col">
+          <div class="final-test-card ${hasDriveData ? (drivePass ? 'pass' : 'fail') : ''}">
+            <div class="ftc-top">
+              <span class="ftc-title">Driving &amp; Hazards Test</span>
+              <span class="rpt-pill ${hasDriveData ? (drivePass ? 'good' : 'bad') : 'warn'}">${hasDriveData ? (drivePass ? 'PASS' : 'FAIL') : 'PENDING'}</span>
+            </div>
+            <div class="ftc-score">${hasDriveData ? `${driveScore} / 100` : '—'} <small>Weight: 70%</small></div>
+            <div class="ftc-meta">Scenarios: ${driveHistory.length} · Stopped: ${driveHandled} · Missed: ${driveMissed} · Avg: ${avgReactSec ? `${avgReactSec}s` : '—'}</div>
+          </div>
+
+          <div class="final-test-card ${hasMinViva ? (vivaPass ? 'pass' : 'fail') : ''}">
+            <div class="ftc-top">
+              <span class="ftc-title">Traffic Rules Viva</span>
+              <span class="rpt-pill ${hasMinViva ? (vivaPass ? 'good' : 'bad') : 'warn'}">${hasMinViva ? (vivaPass ? 'PASS' : 'FAIL') : 'PENDING'}</span>
+            </div>
+            <div class="ftc-score">${vivaSummary.answered > 0 ? `${vivaPct}%` : '—'} <small>Weight: 30%</small></div>
+            <div class="ftc-meta">Correct: ${vivaSummary.correct} / ${vivaSummary.answered} answered (min 5 Qs) · Grade: ${vivaSummary.answered > 0 ? vivaSummary.grade : '—'}</div>
+          </div>
+        </div>
+
+        <div class="rpt-subhead">Part 1 · Road Scenarios Encountered (${driveHistory.length})</div>
+        ${driveItemsHtml}
+
+        <div class="rpt-subhead">Part 2 · Traffic Rules Viva Review (${vivaItems.length})</div>
+        ${vivaItemsHtml}
+      `;
+    }
+
+    if (btnReset) btnReset.textContent = 'Retake Full Test';
+    if (btnVivaAction) {
+      btnVivaAction.textContent = hasMinViva ? 'Review Viva Quiz' : 'Take Traffic Rules Quiz';
+      btnVivaAction.style.background = '#14b8a6';
+      btnVivaAction.style.borderColor = '#14b8a6';
+      btnVivaAction.style.color = '#05201c';
+    }
+    return;
+  }
+
+  if (summaryRowEl) summaryRowEl.style.display = '';
 
   // =========================================================================
   // TAB 1: TRAFFIC RULES VIVA EXAM (QUESTIONS & MARKS)
@@ -3069,163 +3434,201 @@ export function renderDrivingTestScorecard() {
   }
 
   // =========================================================================
-  // TAB 2: PRACTICAL 3D DRIVING TELEMETRY & HAZARD REACTION EVALUATION
+  // TAB 2: SCENARIO-BASED DRIVING REPORT (PLAIN LANGUAGE, REAL EVENTS ONLY!)
   // =========================================================================
-  const scnState = scenarioEngine.getState();
-  const calibState = gazeCalibration.getStatus();
+  const summary = getVideoTestSummary();
+  const history = summary.history || [];
+  const allViolations = ruleEngine.getViolations ? ruleEngine.getViolations() : [];
+  // Filter real road violations (ignore quiz bookkeeping duplicates already shown inside history)
+  const roadViolations = allViolations.filter(
+    (v) => v.type !== 'HAZARD_MISSED' && v.type !== 'WRONG_REASONING'
+  );
 
-  const fixLatency = scnState.firstFixationLatencyMs || 420;
-  const dwell = scnState.secondaryDwellMs || 280;
-  const latencyPass = fixLatency <= 1200;
-  const dwellPass = dwell >= 150;
-  const isOutcomeSuccess = scnState.outcome === 'SUCCESS';
+  const realScore = ruleEngine.calculateDriverScore ? ruleEngine.calculateDriverScore() : 100;
+  const totalScenarios = history.length;
+  const handledCount = history.filter((h) => h.reactedInTime).length;
+  const missedCount = history.filter((h) => !h.reactedInTime).length;
+  const reactionTimes = history.filter((h) => h.reactedInTime && h.reactionMs).map((h) => h.reactionMs);
+  const avgReactSec = reactionTimes.length > 0
+    ? (reactionTimes.reduce((a, b) => a + b, 0) / reactionTimes.length / 1000).toFixed(2)
+    : null;
 
-  const violations = ruleEngine.getViolations ? ruleEngine.getViolations() : [];
-  const redLightCount = violations.filter((v) => v.type === 'RED_LIGHT_JUMP').length;
-  const stopLineCount = violations.filter((v) => v.type === 'STOP_LINE_VIOLATION').length;
-  const zoneSpeedCount = violations.filter((v) => v.type === 'SPEEDING_IN_ZONE' || v.type === 'SPEEDING').length;
-  const signStats = trafficSigns.getSignPerceptionStats ? trafficSigns.getSignPerceptionStats() : { totalEncountered: 1, totalAcknowledged: 1, perceptionRatePct: 100 };
+  if (titleEl) titleEl.textContent = 'DRIVING & HAZARD REPORT';
+  if (subtitleEl) subtitleEl.textContent = 'Simple summary based only on the roads and hazards you actually faced';
+  if (verdictLabelEl) verdictLabelEl.textContent = 'Overall Result';
 
-  const checks = [
-    {
-      title: 'First-Fixation Latency (≤ 1200 ms)',
-      notes: `MediaPipe Iris gaze fixated in ${fixLatency} ms (${latencyPass ? 'Standard met ≤ 1200 ms' : 'Exceeded reaction threshold'})`,
-      points: latencyPass ? 20 : 5,
-      maxPoints: 20,
-      status: latencyPass ? 'PASS' : 'FAIL',
-    },
-    {
-      title: 'Secondary Gaze Dwell (≥ 150 ms)',
-      notes: `Hazard confirmation dwell time: ${dwell} ms (${dwellPass ? 'Threshold met ≥ 150 ms' : 'Inadequate dwell'})`,
-      points: dwellPass ? 15 : 4,
-      maxPoints: 15,
-      status: dwellPass ? 'PASS' : 'FAIL',
-    },
-    {
-      title: 'Alert-to-Freeze Reaction Window',
-      notes: `Defensive Input: ${scnState.reactionInput || 'BRAKE'} inside window · Outcome: ${scnState.outcome === 'COLLISION' ? 'COLLISION' : 'SUCCESS (Safe Stop)'}`,
-      points: isOutcomeSuccess ? 15 : 0,
-      maxPoints: 15,
-      status: isOutcomeSuccess ? 'PASS' : 'FAIL',
-    },
-    {
-      title: 'Traffic Signal & Stop Line Obedience',
-      notes: redLightCount === 0 && stopLineCount === 0
-        ? 'Perfect signal compliance · 0 red jumps, 0 stop line overruns'
-        : `${redLightCount} RED signal jumps, ${stopLineCount} stop line overruns`,
-      points: redLightCount > 0 ? 0 : Math.max(0, 15 - stopLineCount * 5),
-      maxPoints: 15,
-      status: redLightCount === 0 ? (stopLineCount === 0 ? 'PASS' : 'WARN') : 'FAIL',
-    },
-    {
-      title: 'Speed Limit & "Go Slow" Zone Compliance',
-      notes: zoneSpeedCount === 0
-        ? 'Adhered strictly to School Zone (30 km/h) & Caution Limits'
-        : `${zoneSpeedCount} zone speeding infractions recorded`,
-      points: Math.max(0, 10 - zoneSpeedCount * 5),
-      maxPoints: 10,
-      status: zoneSpeedCount === 0 ? 'PASS' : 'WARN',
-    },
-    {
-      title: 'Traffic Signboard Visual Perception',
-      notes: `Driver iris gaze fixated on ${signStats.totalAcknowledged} of ${signStats.totalEncountered} road signs (${signStats.perceptionRatePct}% recognized)`,
-      points: Math.round((signStats.perceptionRatePct / 100) * 10),
-      maxPoints: 10,
-      status: signStats.perceptionRatePct >= 50 ? 'PASS' : (signStats.perceptionRatePct >= 25 ? 'WARN' : 'FAIL'),
-    },
-    {
-      title: '9-Point Screen Gaze Calibration',
-      notes: `Iris 468/473 mapping verified · RMS Error: ${calibState.rmsErrorPx} px`,
-      points: 10,
-      maxPoints: 10,
-      status: 'PASS',
-    },
-    {
-      title: 'Traffic Rules & Road Sign Viva Examination',
-      notes: (() => {
-        const fc = indianTrafficRules.getScoreSummary();
-        return fc.answered > 0
-          ? `Traffic Rules Viva: Grade ${fc.grade} (${fc.scorePct}% · ${fc.correct}/${fc.answered} marks) · ${fc.verdict}`
-          : 'Traffic Rules Viva pending (Click "Take Traffic Rules Viva Exam" to complete)';
-      })(),
-      points: (() => {
-        const fc = indianTrafficRules.getScoreSummary();
-        return fc.answered > 0 ? Math.round(fc.scorePct * 0.1) : 0;
-      })(),
-      maxPoints: 10,
-      status: (() => {
-        const fc = indianTrafficRules.getScoreSummary();
-        return fc.answered >= 1 && fc.isPassing ? 'PASS' : (fc.answered > 0 ? 'WARN' : 'PENDING');
-      })(),
-    },
-  ];
+  const hasActivity = totalScenarios > 0 || roadViolations.length > 0;
+  const isPass = hasActivity && realScore >= 75;
+  const isWarn = hasActivity && realScore >= 50 && realScore < 75;
 
-  let calculatedScore = checks.reduce((sum, c) => sum + c.points, 0);
-  if (!isOutcomeSuccess && scnState.outcome === 'COLLISION') {
-    calculatedScore = Math.min(calculatedScore, 45);
-  }
-  if (redLightCount > 0) {
-    calculatedScore = Math.min(calculatedScore, 50);
-  }
-
-  const fcRes = indianTrafficRules.getScoreSummary();
-  const isTheoryPass = fcRes.answered >= 1 ? fcRes.isPassing : true;
-  const isEligible = calculatedScore >= 75 && isOutcomeSuccess && redLightCount === 0 && isTheoryPass;
-  let verdict = 'IN PROGRESS / QUALIFYING';
-  if (redLightCount > 0) {
-    verdict = 'DISQUALIFIED / RED LIGHT JUMP';
-  } else if (scnState.outcome === 'COLLISION') {
-    verdict = 'FAILED / COLLISION RECORDED';
-  } else if (fcRes.answered >= 1 && !isTheoryPass) {
-    verdict = 'FAILED / TRAFFIC RULES VIVA RETEST REQUIRED';
-  } else if (isEligible) {
-    verdict = fcRes.answered >= 1 ? 'PASSED / LICENCE ENDORSED' : 'QUALIFYING (VIVA PENDING)';
-  }
-
-  if (titleEl) titleEl.textContent = 'OFFICIAL DRIVING SKILL TEST REPORT';
-  if (subtitleEl) subtitleEl.textContent = 'AI GAZE & HAZARD REACTION EVALUATION · CANDIDATE #402';
-  if (verdictLabelEl) verdictLabelEl.textContent = 'Official Test Verdict';
-
-  if (scoreEl) scoreEl.textContent = calculatedScore;
-  if (scoreUnitEl) scoreUnitEl.textContent = '/ 100 PTS';
+  if (scoreEl) scoreEl.textContent = hasActivity ? realScore : '—';
+  if (scoreUnitEl) scoreUnitEl.textContent = hasActivity ? '/ 100' : 'NOT STARTED';
   if (scoreCircle) {
-    scoreCircle.style.borderColor = isEligible ? '#10b981' : (calculatedScore >= 50 ? '#f59e0b' : '#ef4444');
-    scoreCircle.style.color = isEligible ? '#10b981' : (calculatedScore >= 50 ? '#f59e0b' : '#ef4444');
+    const col = !hasActivity ? '#64748b' : (isPass ? '#14b8a6' : (isWarn ? '#d97706' : '#dc2626'));
+    scoreCircle.style.borderColor = col;
+    scoreCircle.style.color = col;
   }
+
   if (verdictEl) {
-    verdictEl.textContent = verdict;
-    verdictEl.className = `verdict-tag ${isEligible ? 'pass' : 'fail'}`;
-    verdictEl.style.background = '';
-    verdictEl.style.color = '';
+    if (!hasActivity) {
+      verdictEl.textContent = 'No Hazards Faced Yet';
+      verdictEl.className = 'verdict-tag';
+      verdictEl.style.background = 'rgba(148, 163, 184, 0.14)';
+      verdictEl.style.color = '#cbd5e1';
+    } else if (isPass) {
+      verdictEl.textContent = 'Passed · Safe Driving';
+      verdictEl.className = 'verdict-tag pass';
+      verdictEl.style.background = 'rgba(20, 184, 166, 0.16)';
+      verdictEl.style.color = '#2dd4bf';
+    } else if (isWarn) {
+      verdictEl.textContent = 'Needs More Practice';
+      verdictEl.className = 'verdict-tag';
+      verdictEl.style.background = 'rgba(217, 119, 6, 0.18)';
+      verdictEl.style.color = '#fbbf24';
+    } else {
+      verdictEl.textContent = 'Retest Recommended';
+      verdictEl.className = 'verdict-tag fail';
+      verdictEl.style.background = 'rgba(220, 38, 38, 0.18)';
+      verdictEl.style.color = '#f87171';
+    }
   }
+
   if (timeEl) {
-    timeEl.textContent = `Evaluated at ${new Date().toLocaleTimeString()} · Scenario: ${scnState.activeScenario ? scnState.activeScenario.name : 'Urban Pedestrian Crossing'} (YOLOv8 + Vision Mamba)`;
+    if (!hasActivity) {
+      timeEl.textContent = 'Drive on any road clip to start building your report.';
+    } else {
+      const reactNote = avgReactSec ? ` · Avg reaction: ${avgReactSec}s` : '';
+      timeEl.textContent = `You faced ${totalScenarios} road situation${totalScenarios === 1 ? '' : 's'} — handled ${handledCount}, missed ${missedCount}${reactNote}.`;
+    }
   }
-  if (checklistTitleEl) checklistTitleEl.textContent = 'EVALUATION CRITERIA CHECKLIST:';
+
+  if (checklistTitleEl) {
+    checklistTitleEl.textContent = hasActivity ? 'SCENARIOS YOU ENCOUNTERED:' : 'REPORT STATUS:';
+  }
+
+  // Friendly category labels
+  const CAT_LABELS = {
+    TRAFFIC_LIGHT: 'Traffic Signals',
+    PEDESTRIAN: 'Pedestrian Crossings',
+    POTHOLE: 'Potholes & Rough Roads',
+    SIGN_ZONE: 'Sharp Turns & Caution Zones',
+    STOP_SIGN: 'Road Signs & Stops',
+    TWO_WHEELER: 'Cyclists & Two-Wheelers',
+    VEHICLE: 'Nearby Traffic & Merging',
+  };
 
   if (checklistEl) {
-    checklistEl.innerHTML = checks.map((chk) => `
-      <div class="checklist-item-row">
-        <div class="checklist-name-group">
-          <span class="checklist-title">${chk.title}</span>
-          <span class="checklist-notes">${chk.notes}</span>
+    if (!hasActivity) {
+      checklistEl.innerHTML = `
+        <div class="rpt-empty">
+          <div class="rpt-empty-title">No road situations recorded yet</div>
+          <p>As you drive through traffic lights, crossings, sharp turns, potholes, and busy roads, each moment will be scored here in plain language — with tips on what went well and what to improve.</p>
         </div>
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <span style="font-weight: 700; color: var(--text-muted); font-size: 11px;">${chk.points}/${chk.maxPoints} pts</span>
-          <span class="checklist-status-badge ${chk.status.toLowerCase()}">${chk.status}</span>
+      `;
+    } else {
+      // 1. Quick clean 4-tile summary strip
+      const statsHtml = `
+        <div class="rpt-kpi-strip">
+          <div class="rpt-kpi"><span class="rpt-kpi-val">${totalScenarios}</span><span class="rpt-kpi-lbl">Situations Faced</span></div>
+          <div class="rpt-kpi"><span class="rpt-kpi-val teal">${handledCount}</span><span class="rpt-kpi-lbl">Stopped Safely</span></div>
+          <div class="rpt-kpi"><span class="rpt-kpi-val red">${missedCount}</span><span class="rpt-kpi-lbl">Missed Hazards</span></div>
+          <div class="rpt-kpi"><span class="rpt-kpi-val">${avgReactSec ? `${avgReactSec}s` : '—'}</span><span class="rpt-kpi-lbl">Avg. Reaction</span></div>
         </div>
-      </div>
-    `).join('');
+      `;
+
+      // 2. Group ONLY the categories the student actually met
+      const groups = new Map();
+      history.forEach((item) => {
+        const key = item.type || 'VEHICLE';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
+      });
+
+      const categoryCardsHtml = [...groups.entries()].map(([key, items]) => {
+        const ok = items.filter((x) => x.reactedInTime).length;
+        const miss = items.length - ok;
+        const label = CAT_LABELS[key] || 'Road Hazards';
+        const statusCls = miss === 0 ? 'good' : (ok > 0 ? 'warn' : 'bad');
+        const statusText = miss === 0 ? 'Safe' : (ok > 0 ? 'Mixed' : 'Missed');
+        const note = miss === 0
+          ? `Handled all ${items.length} calmly and on time.`
+          : (ok > 0 ? `Handled ${ok} of ${items.length} — missed ${miss}. Stay alert early.` : `Missed ${miss} time${miss === 1 ? '' : 's'} — scan further ahead in this type of road.`);
+        return `
+          <div class="rpt-cat-row">
+            <div class="rpt-cat-left">
+              <div class="rpt-cat-name">${label} <span class="rpt-cat-count">(${items.length})</span></div>
+              <div class="rpt-cat-note">${note}</div>
+            </div>
+            <span class="rpt-pill ${statusCls}">${statusText}</span>
+          </div>
+        `;
+      }).join('');
+
+      // 3. Individual scenario history rows (plain English!)
+      const itemsHtml = history.map((item, idx) => {
+        const roadName = item.clipLabel || 'Road Drive';
+        const actionText = item.reactedInTime
+          ? `Braked in ${(item.reactionMs / 1000).toFixed(2)}s · ${item.quizCorrect ? 'Good reason' : 'Wrong reason (-5 pts)'}`
+          : 'Did not brake (-15 pts)';
+        const cls = !item.reactedInTime ? 'bad' : (item.quizCorrect ? 'good' : 'warn');
+        const pill = !item.reactedInTime ? 'MISSED' : (item.quizCorrect ? 'SAFE' : 'REVIEW');
+        return `
+          <div class="rpt-item-row">
+            <div class="rpt-item-left">
+              <div class="rpt-item-title">${idx + 1}. ${item.label} <span class="rpt-road-tag">${roadName}</span></div>
+              <div class="rpt-item-sub">${actionText}</div>
+            </div>
+            <span class="rpt-pill ${cls}">${pill}</span>
+          </div>
+        `;
+      }).join('');
+
+      // 4. Real road violations from 3D Sim / CARLA (only shown if any happened!)
+      const vioHtml = roadViolations.length > 0 ? `
+        <div class="rpt-subhead">Other Road Events (${roadViolations.length})</div>
+        ${roadViolations.map((v) => `
+          <div class="rpt-item-row">
+            <div class="rpt-item-left">
+              <div class="rpt-item-title">${v.title}</div>
+              <div class="rpt-item-sub">${v.description || 'Rule violation recorded'} (-${v.penaltyPoints || 10} pts)</div>
+            </div>
+            <span class="rpt-pill bad">-${v.penaltyPoints || 10} pts</span>
+          </div>
+        `).join('')}
+      ` : '';
+
+      // 5. Simple friendly tip based on weakest category
+      let weakest = null;
+      let mostMissed = 0;
+      for (const [k, items] of groups.entries()) {
+        const m = items.filter((x) => !x.reactedInTime).length;
+        if (m > mostMissed) {
+          mostMissed = m;
+          weakest = CAT_LABELS[k] || 'road hazards';
+        }
+      }
+      const tipText = mostMissed > 0
+        ? `Tip for next drive: Pay extra attention around ${weakest.toLowerCase()} — try scanning farther down the road before reaching them.`
+        : (totalScenarios > 0 ? 'Great job — you stayed alert and reacted safely to every hazard you encountered.' : 'Keep driving to collect hazard scenarios for personalized feedback.');
+
+      checklistEl.innerHTML = `
+        ${statsHtml}
+        ${categoryCardsHtml ? `<div class="rpt-subhead">Performance by Road &amp; Hazard Type</div>${categoryCardsHtml}` : ''}
+        ${itemsHtml ? `<div class="rpt-subhead">Situation-by-Situation Log</div>${itemsHtml}` : ''}
+        ${vioHtml}
+        <div class="rpt-tip-box">${tipText}</div>
+      `;
+    }
   }
 
   if (btnReset) {
-    btnReset.textContent = '🔄 Retake / Reset 3D Test';
+    btnReset.textContent = 'Reset & Retake Test';
   }
   if (btnVivaAction) {
-    btnVivaAction.textContent = '📋 Take Traffic Rules Viva Exam';
-    btnVivaAction.style.background = '#00d2b4';
-    btnVivaAction.style.borderColor = '#00d2b4';
-    btnVivaAction.style.color = '#0b0f19';
+    btnVivaAction.textContent = 'Take Traffic Rules Quiz';
+    btnVivaAction.style.background = '#14b8a6';
+    btnVivaAction.style.borderColor = '#14b8a6';
+    btnVivaAction.style.color = '#05201c';
   }
 }
 
@@ -3250,19 +3653,22 @@ export function handleReset() {
   testStartTime = performance.now();
   resetVideoDrivingState();
   resetCarsPassedCount();
+  resetVideoTestHistory();
   handleSeatbeltToggle(car.getSeatbeltStatus());
   const toast = document.getElementById('live-violation-toast');
   if (toast) toast.style.display = 'none';
 }
 
 export function isSimPlaying() {
+  const cp = document.getElementById('cover-page');
+  const onCover = Boolean(cp && cp.style.display !== 'none');
   const lp = document.getElementById('landing-page');
   const onLanding = Boolean(lp && lp.style.display !== 'none');
   const wm = document.getElementById('welcome-manual-modal');
   const welcomeOpen = Boolean(wm && wm.classList.contains('active'));
   const ic = document.getElementById('inline-calib-overlay');
   const calibOpen = Boolean(ic && ic.style.display !== 'none');
-  return isPlaying && !isEyesCurrentlyPaused() && !onLanding && !welcomeOpen && !calibOpen;
+  return isPlaying && !isEyesCurrentlyPaused() && !onCover && !onLanding && !welcomeOpen && !calibOpen;
 }
 
 export function toggleDebug() {
