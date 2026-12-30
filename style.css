@@ -3092,17 +3092,48 @@ input:checked + .slider:before {
 }
 
 .test-scorecard-card {
-  width: 720px !important;
+  width: 760px !important;
   max-width: 95vw !important;
-  max-height: 92vh !important;
-  overflow-y: auto !important;
-  scrollbar-width: thin;
+  max-height: 90vh !important;
+  padding: 20px 24px !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 12px !important;
 }
 
 .checklist-table {
-  max-height: 420px !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
   overflow-y: auto !important;
+  padding-right: 4px !important;
   scrollbar-width: thin !important;
+}
+
+.score-big-circle {
+  width: 86px !important;
+  height: 86px !important;
+  flex: 0 0 86px !important;
+  padding: 6px !important;
+  gap: 2px !important;
+  text-align: center !important;
+  overflow: hidden !important;
+}
+
+.score-big-circle .score-num {
+  font-size: 23px !important;
+  font-weight: 800 !important;
+  line-height: 1.05 !important;
+  white-space: nowrap !important;
+}
+
+.score-big-circle .score-max {
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  line-height: 1.1 !important;
+  color: #94a3b8 !important;
+  white-space: nowrap !important;
 }
 
 .checklist-question-review-row {

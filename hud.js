@@ -46,6 +46,7 @@ import {
   triggerChallenge,
   getVideoTestSummary,
   resetVideoTestHistory,
+  CONTEXTUAL_QUIZ_BANK,
 } from './videoTestEngine.js';
 import {
   initCarlaClient,
@@ -66,6 +67,7 @@ import { geminiViva } from './geminiViva.js';
 import { scenarioEngine } from './scenarioEngine.js';
 import { setSimHazardCallbacks, clearCollidedHazard, resetHazards } from './hazards.js';
 import * as road from './road.js';
+import * as trafficLight from './trafficLight.js';
 import * as trafficSigns from './trafficSigns.js';
 import { voiceNavigator } from './voiceNavigator.js';
 import { indianTrafficRules } from './indianTrafficRules.js';
@@ -75,6 +77,12 @@ let isManualControlActive = true;
 let testStartTime = performance.now();
 let eyePauseStartTime = 0;
 let totalPausedDurationMs = 0;
+const DRIVING_TEST_DURATION_SEC = 90;
+let activeTestElapsedMs = 0;
+let lastUpdatePerfMs = 0;
+let hasAutoLaunchedViva = false;
+let currentSessionId = `GD-${Date.now().toString(36).toUpperCase()}`;
+let lastSavedResultKey = '';
 let lastKnownSpeedKmh = 0;
 let lastKnownDistanceM = 0;
 let lastKnownScore = 76;
@@ -243,7 +251,7 @@ function computeAssessmentSnapshot() {
   const drivePass = hasDriveData && drivingScore >= 65 && redLightJumps === 0 && collisionCount <= 1;
   const vivaPass = hasMinViva && vivaPct >= 60;
   const isEligible = allComplete && finalScore >= 70 && drivePass && vivaPass;
-  const isBorderline = allComplete && !isEligible && finalScore >= 50;
+  const isBorderline = allComplete && !isEligible && finalScore >= 55 && redLightJumps === 0 && collisionCount <= 1;
 
   const pillars = [
     {
@@ -1135,7 +1143,7 @@ export function init() {
           <div class="progress-details">
             <div class="progress-label-row">
               <span>Driving Test Progress</span>
-              <span id="footer-test-timer" class="progress-time">0:00 / 10:00</span>
+              <span id="footer-test-timer" class="progress-time">0:00 / 01:30</span>
             </div>
             <div class="progress-track">
               <div id="footer-test-progress-bar" class="progress-fill" style="width: 5%;"></div>
@@ -1708,6 +1716,7 @@ export function init() {
     },
     onWarningStart: ({ text, pctLeft }) => {
       if (getRoadMode() !== 'SIM' || isSimHazardModalOpen()) return;
+      esp32Haptics.triggerHaptic('WARNING', 220, 60);
       const banner = document.getElementById('video-reaction-banner');
       const lbl = document.getElementById('vr-banner-text');
       const bar = document.getElementById('vr-banner-bar');
@@ -1751,9 +1760,14 @@ export function init() {
         `${verb} in ${res.reactionMs} ms${nextHint}`
       );
       logRecentEvent('✅', `Avoided ${res.hazardName}${stepTag} (${verb} in ${res.reactionMs} ms)`, 'Info');
+      // Algorithm Step 2.6: If braked/reacted in time, pause briefly and ask "Why did you brake?"
+      if (getRoadMode() === 'SIM' && !isSimHazardModalOpen()) {
+        openSimWhyBrakedQuiz(res);
+      }
     },
     onHazardFailure: (failure) => {
       if (getRoadMode() !== 'SIM') return;
+      esp32Haptics.triggerHaptic(failure.outcomeType === 'COLLISION' ? 'COLLISION' : 'ALERT', 380, 85);
       if (failure.outcomeType === 'COLLISION') {
         simDriveLog.collisions++;
         const stage = document.querySelector('.road-view-stage');
@@ -1825,6 +1839,7 @@ export function init() {
     },
     onSignViolation: (failure) => {
       if (getRoadMode() !== 'SIM' || isSimHazardModalOpen()) return;
+      esp32Haptics.triggerHaptic('ALERT', 320, 75);
       simDriveLog.signsViolated++;
       simDriveLog.encounters.push({
         label: failure.hazardName || 'Traffic Sign',
@@ -2045,6 +2060,10 @@ function bindEvents() {
   const finishInlineCalibration = (skipped = false) => {
     if (inlineCalibOverlay) inlineCalibOverlay.style.display = 'none';
     testStartTime = performance.now();
+    activeTestElapsedMs = 0;
+    lastUpdatePerfMs = performance.now();
+    hasAutoLaunchedViva = false;
+    isPlaying = true;
     if (!skipped) {
       const st = gazeCalibration.getStatus();
       logRecentEvent('·', `9-Point Gaze Calibration complete (RMS ${st.rmsErrorPx} px)`, 'Info');
@@ -2182,12 +2201,7 @@ function bindEvents() {
   const btnSetReset = document.getElementById('btn-settings-reset-sim');
   if (btnSetReset) {
     btnSetReset.addEventListener('click', () => {
-      car.reset();
-      road.reset(0);
-      resetHazards(0);
-      ruleEngine.reset();
-      scenarioEngine.resetTrial();
-      handleReset();
+      resetSimulationWorld();
       closeSettings();
     });
   }
@@ -2572,20 +2586,16 @@ function bindEvents() {
       } else if (activeScorecardTab === 'FINAL') {
         indianTrafficRules.reset();
         renderFlashcardUI();
-        car.reset();
-        ruleEngine.reset();
-        scenarioEngine.resetTrial();
-        handleReset();
-        loadBuiltinClip(0);
+        resetSimulationWorld();
+        if (getRoadMode() === 'VIDEO') {
+          loadBuiltinClip(0);
+        }
         car.setCruiseSpeedKmh(null);
         car.setSpeedKmh(0);
         renderDrivingTestScorecard();
         closeModal();
       } else {
-        car.reset();
-        ruleEngine.reset();
-        scenarioEngine.resetTrial();
-        handleReset();
+        resetSimulationWorld();
         renderDrivingTestScorecard();
         closeModal();
       }
@@ -3251,21 +3261,34 @@ export function update(data) {
       nscBadge.className = `nsc-badge ${liveSnap.finalScore >= 70 ? 'ready' : 'fail'}`;
     }
   }
+  // Track active driving test duration ONLY while actively driving (speed > 1 km/h or pressing pedals)
+  // Pauses cleanly when parked at 0 km/h, when eyes are closed/hidden, or while any modal is open!
+  const inp = data.input || { steer: 0, throttle: 0, brake: 0, handbrake: 0 };
+  const perfNow = performance.now();
+  const frameDeltaMs = lastUpdatePerfMs > 0 ? Math.min(200, Math.max(0, perfNow - lastUpdatePerfMs)) : 0;
+  lastUpdatePerfMs = perfNow;
+  const isActivelyDriving = speedKmh > 1.0 || inp.throttle > 0.08 || inp.brake > 0.08;
+  if (isSimPlaying() && !hasAutoLaunchedViva && isActivelyDriving) {
+    activeTestElapsedMs += frameDeltaMs;
+  }
+  const activeElapsedSec = Math.floor(activeTestElapsedMs / 1000);
+  const remainingSec = Math.max(0, DRIVING_TEST_DURATION_SEC - activeElapsedSec);
+
   if (stTime) {
-    const elSec = Math.max(0, Math.floor((performance.now() - testStartTime - totalPausedDurationMs) / 1000));
-    stTime.textContent = `${String(Math.floor(elSec / 60)).padStart(2, '0')}:${String(elSec % 60).padStart(2, '0')}`;
+    stTime.textContent = `${String(Math.floor(remainingSec / 60)).padStart(2, '0')}:${String(remainingSec % 60).padStart(2, '0')}`;
+  }
+
+  // Smooth auto-upshift while accelerating with W/↑ in BOTH 3D Sim and Real Video modes
+  // (Prevents getting stuck at 1st gear rev limiter = 28 km/h! Manual E/Q shifting still works.)
+  if (isSimPlaying() && inp.throttle > 0.15 && speedKmh > 0 && currentGear !== '5' && currentGear !== 'R' && currentGear !== 'N') {
+    const gearMax = (CONFIG.GEARS[currentGear] && CONFIG.GEARS[currentGear].maxKmh) || 28;
+    if (speedKmh >= gearMax - 2) {
+      car.shiftUp();
+    }
   }
 
   // Sync live driving speed, steering, throttle, brake & eye-pause directly to the real dashcam video
   if (getRoadMode() === 'VIDEO') {
-    const inp = data.input || { steer: 0, throttle: 0, brake: 0, handbrake: 0 };
-    // Smooth auto-upshift while accelerating with W/↑ so manual speed rises cleanly up to 120 km/h
-    if (inp.throttle > 0.15 && speedKmh > 0) {
-      const gearMax = (CONFIG.GEARS[currentGear] && CONFIG.GEARS[currentGear].maxKmh) || 28;
-      if (speedKmh >= gearMax - 2 && currentGear !== '5' && currentGear !== 'R' && currentGear !== 'N') {
-        car.shiftUp();
-      }
-    }
     syncVideoWithDriving(
       speedKmh,
       isEyesCurrentlyPaused(),
@@ -3273,6 +3296,32 @@ export function update(data) {
       inp.throttle || 0,
       Math.max(inp.brake || 0, inp.handbrake || 0)
     );
+  }
+
+  // Auto-launch Traffic Rules Viva after 90 seconds of active driving!
+  if (
+    activeElapsedSec >= DRIVING_TEST_DURATION_SEC &&
+    !hasAutoLaunchedViva &&
+    !isSimHazardModalOpen() &&
+    !isEyesCurrentlyPaused()
+  ) {
+    const rqM = document.getElementById('reaction-quiz-modal');
+    const rqOpen = Boolean(rqM && rqM.classList.contains('active'));
+    if (!rqOpen) {
+      hasAutoLaunchedViva = true;
+      isPlaying = false;
+      car.setCruiseSpeedKmh(null);
+      car.setSpeedKmh(0);
+      showPositiveReactionToast(
+        '90s Driving Test Complete!',
+        'Launching Traffic Rules Viva (answer at least 5 questions).'
+      );
+      logRecentEvent('⏱️', '90-second driving assessment completed — opening Traffic Rules Viva', 'Info');
+      setTimeout(() => {
+        const vm = document.getElementById('gemini-viva-modal');
+        if (vm) vm.classList.add('active');
+      }, 650);
+    }
   }
 
   // Dashcam Video Stamp (live speed & clock)
@@ -3304,18 +3353,20 @@ export function update(data) {
     if (hdrDist) hdrDist.textContent = distVal;
   }
 
-  // 3. Driving Elapsed Time (Freezes when test is paused)
-  const elapsedSec = Math.max(0, Math.floor((performance.now() - testStartTime - totalPausedDurationMs) / 1000));
-  const m = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
-  const s = String(elapsedSec % 60).padStart(2, '0');
+  // 3. Driving Test Timer (90-second active driving assessment)
+  const clampedElapsed = Math.min(DRIVING_TEST_DURATION_SEC, activeElapsedSec);
+  const m = String(Math.floor(clampedElapsed / 60)).padStart(2, '0');
+  const s = String(clampedElapsed % 60).padStart(2, '0');
+  const durM = String(Math.floor(DRIVING_TEST_DURATION_SEC / 60)).padStart(2, '0');
+  const durS = String(DRIVING_TEST_DURATION_SEC % 60).padStart(2, '0');
   const hdrTime = document.getElementById('hdr-driving-time');
   const footerTimer = document.getElementById('footer-test-timer');
   if (hdrTime) hdrTime.textContent = `${m}:${s}`;
-  if (footerTimer) footerTimer.textContent = `${m}:${s} / 10:00`;
+  if (footerTimer) footerTimer.textContent = `${m}:${s} / ${durM}:${durS}`;
 
   const footerBar = document.getElementById('footer-test-progress-bar');
   if (footerBar) {
-    const pct = Math.min(100, Math.max(5, (elapsedSec / 600) * 100));
+    const pct = Math.min(100, Math.max(2, (clampedElapsed / DRIVING_TEST_DURATION_SEC) * 100));
     footerBar.style.width = `${pct}%`;
   }
 
@@ -3424,7 +3475,11 @@ export function update(data) {
     if (!eyePauseStartTime) {
       eyePauseStartTime = performance.now();
       const reason = getEyePauseReason();
-      logRecentEvent('👁️', `Driver eyes ${reason === 'EYES_CLOSED' ? 'closed' : 'hidden'} - Test paused`, 'High');
+      // Algorithm Step 2.2: Pause audio immediately along with the simulation
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking) {
+        window.speechSynthesis.pause();
+      }
+      logRecentEvent('👁️', `Driver eyes ${reason === 'EYES_CLOSED' ? 'closed' : 'hidden'} - Test & audio paused`, 'High');
     }
     totalPausedDurationMs += 16.6;
     const pausedSec = ((performance.now() - eyePauseStartTime) / 1000).toFixed(1);
@@ -3459,7 +3514,11 @@ export function update(data) {
   } else {
     if (eyePauseStartTime) {
       eyePauseStartTime = 0;
-      logRecentEvent('✔', 'Driver eyes visible & open - Simulation resumed', 'High');
+      // Resume paused spoken audio cleanly when eyes reopen
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+      logRecentEvent('✔', 'Driver eyes visible & open - Simulation & audio resumed', 'High');
     }
     if (pauseOverlay) pauseOverlay.style.display = 'none';
     if (hdrPill) hdrPill.className = 'status-pill-green';
@@ -3700,8 +3759,8 @@ export function renderDrivingTestScorecard() {
         </div>
         <div class="elig-part ${hasMinViva ? (vivaPass ? 'ok' : 'fail') : ''}">
           <span class="ep-lbl">Traffic Rules Viva (30%)</span>
-          <span class="ep-val">${vivaSummary.answered > 0 ? `${vivaPct}% (${vivaSummary.answered}/5+ Qs)` : 'Pending'}</span>
-          <span class="ep-rule">Pass ≥ 60%</span>
+          <span class="ep-val">${vivaSummary.answered > 0 ? `${vivaPct}% (${vivaSummary.correct}/${vivaSummary.answered} Qs)` : 'Pending'}</span>
+          <span class="ep-rule">Pass ≥ 60% (min 5)</span>
         </div>
         <div class="elig-part ${allComplete ? (combinedScore >= 70 ? 'ok' : 'fail') : ''}">
           <span class="ep-lbl">Combined Score</span>
@@ -3793,6 +3852,10 @@ export function renderDrivingTestScorecard() {
       btnVivaAction.style.borderColor = '#14b8a6';
       btnVivaAction.style.color = '#05201c';
     }
+    // Algorithm Step 3.4: Auto-save completed assessment result to FastAPI (results.json)
+    if (allComplete) {
+      saveFinalResultToBackend(snap);
+    }
     return;
   }
 
@@ -3848,27 +3911,22 @@ export function renderDrivingTestScorecard() {
         }
       }
     } else {
-      if (scoreEl) scoreEl.textContent = fc.correct;
-      if (scoreUnitEl) {
-        scoreUnitEl.innerHTML = `
-          <span style="display:block; font-size: 13px; font-weight: 800; color: var(--text-muted);">/ ${fc.answered} MARKS</span>
-          <span style="font-size: 11px; font-weight: 800; color: ${fc.isPassing ? '#10b981' : '#ef4444'};">${fc.scorePct}% ACCURACY</span>
-        `;
-      }
+      if (scoreEl) scoreEl.textContent = `${fc.scorePct}%`;
+      if (scoreUnitEl) scoreUnitEl.textContent = `${fc.correct} / ${fc.answered}`;
       if (scoreCircle) {
         scoreCircle.style.borderColor = fc.isPassing ? '#10b981' : '#ef4444';
         scoreCircle.style.color = fc.isPassing ? '#10b981' : '#ef4444';
       }
       if (verdictEl) {
         verdictEl.textContent = fc.isPassing
-          ? `PASSED / TRAFFIC RULES VIVA QUALIFIED (GRADE ${fc.grade})`
-          : `FAILED / VIVA RETEST REQUIRED (${fc.scorePct}% SCORING · PASS IS 75%)`;
+          ? `PASSED · VIVA QUALIFIED (GRADE ${fc.grade})`
+          : `FAILED · RETEST REQUIRED (${fc.scorePct}% · PASS ≥ 60%)`;
         verdictEl.className = `verdict-tag ${fc.isPassing ? 'pass' : 'fail'}`;
         verdictEl.style.background = '';
         verdictEl.style.color = '';
       }
       if (timeEl) {
-        timeEl.textContent = `Attempted: ${fc.answered} Questions · Marks Scored: ${fc.correct} / ${fc.answered} (${fc.scorePct}%) · Correct: ${fc.correct} · Incorrect: ${fc.answered - fc.correct} · Pass Threshold: 75%`;
+        timeEl.textContent = `Attempted: ${fc.answered} Qs · Marks: ${fc.correct} / ${fc.answered} (${fc.scorePct}%) · Incorrect: ${fc.answered - fc.correct} · Pass Threshold: 60%`;
       }
       if (checklistTitleEl) {
         checklistTitleEl.textContent = `ITEMIZED VIVA QUESTIONS & MARKS BREAKDOWN (${fc.correct}/${fc.answered} CORRECT):`;
@@ -4075,8 +4133,25 @@ export function handleGearShift(gear) {
   if (hdrGearLabel) hdrGearLabel.textContent = gear === 'R' ? 'Reverse' : (gear === 'N' ? 'Neutral' : 'Drive');
 }
 
+function resetSimulationWorld() {
+  car.reset();
+  road.reset(0);
+  resetHazards(0);
+  trafficLight.reset(0);
+  trafficSigns.reset(0);
+  ruleEngine.reset();
+  scenarioEngine.resetTrial();
+  handleReset();
+}
+
 export function handleReset() {
   testStartTime = performance.now();
+  activeTestElapsedMs = 0;
+  lastUpdatePerfMs = performance.now();
+  hasAutoLaunchedViva = false;
+  isPlaying = true;
+  currentSessionId = `GD-${Date.now().toString(36).toUpperCase()}`;
+  lastSavedResultKey = '';
   resetSimDriveLog();
   resetVideoDrivingState();
   resetCarsPassedCount();
@@ -4267,6 +4342,143 @@ function closeSimHazardWarning() {
     clearCollidedHazard(activeSimHazardFailure.hazardId, pos.z);
   }
   activeSimHazardFailure = null;
+}
+
+/**
+ * Algorithm Step 2.6: When the driver brakes/steers in time during 3D Simulation,
+ * pause briefly and ask "Why did you brake?" with shuffled official rule options.
+ */
+function openSimWhyBrakedQuiz(res) {
+  const modal = document.getElementById('sim-hazard-modal');
+  if (!modal || !res) return;
+
+  activeSimHazardFailure = null; // Already cleared/advanced by hazards.js
+  const typeKeyMap = {
+    PEDESTRIAN: 'PEDESTRIAN',
+    VEHICLE_AHEAD: 'VEHICLE',
+    ONCOMING_CAR: 'VEHICLE',
+    CYCLIST: 'TWO_WHEELER',
+    CONES: 'SIGN_ZONE',
+    BARRIER: 'SIGN_ZONE',
+  };
+  const bankKey = typeKeyMap[res.hazardType] || 'VEHICLE';
+  const bank = CONTEXTUAL_QUIZ_BANK[bankKey] || CONTEXTUAL_QUIZ_BANK.VEHICLE;
+  const q = bank[Math.floor(Math.random() * bank.length)];
+
+  const taggedOpts = q.options.map((text, idx) => ({ text, isRight: idx === q.correctIdx }));
+  for (let i = taggedOpts.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [taggedOpts[i], taggedOpts[j]] = [taggedOpts[j], taggedOpts[i]];
+  }
+  const correctShuffledIdx = taggedOpts.findIndex((t) => t.isRight);
+
+  const badge = document.getElementById('sh-verdict-badge');
+  const citation = document.getElementById('sh-citation');
+  const scenarioLbl = document.getElementById('sh-scenario-label');
+  const titleEl = document.getElementById('sh-question-title');
+  const qText = document.getElementById('sh-question-text');
+  const optsEl = document.getElementById('sh-options-list');
+  const expBox = document.getElementById('sh-explanation-box');
+  const expText = document.getElementById('sh-explanation-text');
+  const contBtn = document.getElementById('btn-sh-continue');
+
+  const verb = res.action === 'BRAKE' ? 'Braked' : 'Steered clear';
+  if (badge) {
+    badge.className = 'rq-verdict-badge pass';
+    badge.textContent = `${verb} in ${res.reactionMs} ms`;
+  }
+  if (citation) citation.textContent = q.citation;
+  if (scenarioLbl) {
+    scenarioLbl.textContent = `${res.hazardName} · Driver Reasoning Check`;
+  }
+  if (titleEl) {
+    titleEl.textContent = res.action === 'BRAKE' ? 'Why did you brake here?' : 'Why did you steer clear here?';
+  }
+  if (qText) qText.textContent = q.question;
+  if (expBox) expBox.style.display = 'none';
+  if (expText) expText.textContent = q.explanation;
+  if (contBtn) contBtn.disabled = true;
+
+  if (optsEl) {
+    optsEl.innerHTML = taggedOpts.map((opt, idx) => `
+      <button class="rq-option-btn" data-sh-why-idx="${idx}">
+        <span class="rq-opt-key">${String.fromCharCode(65 + idx)}</span>
+        <span>${opt.text}</span>
+      </button>
+    `).join('');
+
+    let answered = false;
+    optsEl.querySelectorAll('.rq-option-btn').forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        if (answered) return;
+        answered = true;
+        const isCorrect = idx === correctShuffledIdx;
+        optsEl.querySelectorAll('.rq-option-btn').forEach((b, bIdx) => {
+          b.disabled = true;
+          if (bIdx === correctShuffledIdx) b.classList.add('correct');
+          else if (bIdx === idx && !isCorrect) b.classList.add('wrong');
+        });
+        if (!isCorrect && ruleEngine.recordViolation) {
+          ruleEngine.recordViolation('WRONG_REASONING', {
+            title: 'Incorrect Hazard Reasoning',
+            penaltyPoints: 5,
+            description: `Wrong justification for reacting to ${res.hazardName}. -5 pts.`,
+          });
+        }
+        if (expBox) expBox.style.display = 'block';
+        if (contBtn) contBtn.disabled = false;
+        logRecentEvent(isCorrect ? '✅' : '⚠️', `${res.hazardName}: ${isCorrect ? 'Correct reasoning' : 'Wrong reasoning (-5 pts)'}`, isCorrect ? 'Info' : 'High');
+      });
+    });
+  }
+
+  modal.classList.add('active');
+}
+
+/**
+ * Algorithm Step 3.4: Persist finalized assessment result to FastAPI backend (results.json).
+ */
+async function saveFinalResultToBackend(snap) {
+  const key = `${currentSessionId}_${snap.vivaSummary.answered}_${snap.totalSituations}_${snap.finalScore}`;
+  if (key === lastSavedResultKey) return;
+  lastSavedResultKey = key;
+
+  const avgFix = snap.avgFixationMs !== null ? Math.round(snap.avgFixationMs) : 0;
+  const avgDwell = snap.avgDwellMs !== null ? Math.round(snap.avgDwellMs) : 0;
+  const avgReact = snap.avgReactSec !== null ? Math.round(parseFloat(snap.avgReactSec) * 1000) : 0;
+
+  const payload = {
+    sessionId: currentSessionId,
+    candidateId: 'Candidate #402',
+    timestamp: Date.now(),
+    scenarioId: getRoadMode() === 'VIDEO' ? 'DASHCAM_ASSESSMENT' : 'SIM_3D_45S_COURSE',
+    scenarioName: getRoadMode() === 'VIDEO' ? 'Dashcam Video Assessment' : '3D Simulation 45s Course',
+    firstFixationLatencyMs: avgFix,
+    isLatencyPass: avgFix === 0 || avgFix <= 1200,
+    secondaryDwellMs: avgDwell,
+    isDwellPass: avgDwell === 0 || avgDwell >= 150,
+    reactionInput: snap.hazardHandledCount > 0 ? 'BRAKE' : 'NONE',
+    reactionTimeMs: avgReact,
+    outcome: snap.isEligible ? 'SUCCESS' : (snap.collisionCount > 0 ? 'COLLISION' : 'RETEST'),
+    score: Math.round(snap.finalScore),
+    eyesOpenAvg: snap.avgEyesOpen,
+    vivaGrade: snap.vivaSummary.grade || 'N/A',
+    vivaScore: Math.round(snap.vivaPct),
+    mambaSsmNorm: Number((visionMamba.getTelemetry && visionMamba.getTelemetry().ssmHiddenNorm) || 1.84),
+  };
+
+  try {
+    const res = await fetch('http://localhost:8000/api/results', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      logRecentEvent('💾', `Saved final scorecard to backend (${payload.sessionId})`, 'Info');
+    }
+  } catch (err) {
+    // Backend offline — keep local CSV/JSON export unaffected
+  }
 }
 
 // =========================================================================

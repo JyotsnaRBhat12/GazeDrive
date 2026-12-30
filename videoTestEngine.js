@@ -10,6 +10,8 @@
 //   5. Pauses the video and redirects to a targeted "WHY did you take that action?" quiz
 //      with IRC:67 / Motor Vehicles Act 2019 citations, then resumes cleanly on Continue!
 
+import { esp32Haptics } from './esp32Haptics.js';
+
 export const CONTEXTUAL_QUIZ_BANK = {
   PEDESTRIAN: [
     {
@@ -260,6 +262,7 @@ export function triggerChallenge(type, label, source = 'AUTO') {
     source,
   };
   showReactionBanner(activeChallenge.label, 100);
+  esp32Haptics.triggerHaptic('WARNING', 220, 60);
 }
 
 /**
@@ -354,6 +357,7 @@ function finishChallenge(reactedInTime, reactionMs) {
 
   // Deduct marks IMMEDIATELY when a hazard is missed (don't wait for quiz click!)
   if (!reactedInTime && onHazardMissedPenalty) {
+    esp32Haptics.triggerHaptic('ALERT', 380, 85);
     onHazardMissedPenalty(lastOutcome);
   }
 

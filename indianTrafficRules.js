@@ -779,7 +779,7 @@ class IndianTrafficRulesEngine {
     const attemptedPct = answered > 0 ? Math.round((correct / answered) * 100) : 0;
     const overallPct = total > 0 ? Math.round((correct / total) * 100) : 0;
     const scorePct = attemptedPct; // Accuracy on questions attempted
-    const isPassing = scorePct >= 75; // Official RTO benchmark (75%)
+    const isPassing = scorePct >= 60; // Aligned with GazeDrive Final Scorecard pass mark (60%)
 
     let grade = 'F';
     let verdict = 'NEEDS IMPROVEMENT';
@@ -788,16 +788,16 @@ class IndianTrafficRulesEngine {
       verdict = 'TEST PENDING / CLICK TO START';
     } else if (scorePct >= 90) {
       grade = 'A+';
-      verdict = 'OUTSTANDING / RTO TEST CLEARED';
+      verdict = 'OUTSTANDING / VIVA CLEARED';
     } else if (scorePct >= 80) {
       grade = 'A';
-      verdict = 'COMPLIANT / LICENCE ELIGIBLE';
-    } else if (scorePct >= 75) {
-      grade = 'B+';
-      verdict = 'QUALIFIED (PARIVAHAN PASS)';
+      verdict = 'STRONG / LICENCE ELIGIBLE';
+    } else if (scorePct >= 60) {
+      grade = 'B';
+      verdict = 'PASSED (VIVA QUALIFIED)';
     } else {
       grade = 'FAIL';
-      verdict = 'RETEST RECOMMENDED (PASS IS 75%)';
+      verdict = 'RETEST RECOMMENDED (PASS IS 60%)';
     }
 
     return {
